@@ -10,6 +10,7 @@
 	import TileContextMenu from '$lib/components/TileContextMenu.svelte';
 	import SetupGuideModal from '$lib/components/SetupGuideModal.svelte';
 	import BookmarkEditor from '$lib/components/BookmarkEditor.svelte';
+	import SystemStats from '$lib/components/SystemStats.svelte';
 	import { recordOpen } from '$lib/launcher/frecency.js';
 	import { healthLine, healthLabel } from '$lib/health.js';
 	import {
@@ -108,6 +109,9 @@
 	);
 	const iconStyle = $derived($prefs.iconStyle || 'colored');
 	const openInNewTab = $derived($prefs.openInNewTab ?? false);
+	const adminEnabled = $derived(siteConfig?.admin?.enabled === true);
+	const enabledWidgets = $derived(new Set($prefs.enabledWidgets || ['weather', 'search']));
+	const systemStatsEnabled = $derived(adminEnabled && enabledWidgets.has('systemStats'));
 
 	function sizeOf(item) {
 		return effectiveCardSize(item?.size, cardSize);
@@ -514,6 +518,56 @@
 		};
 	});
 
+	// Admin-only health_check targets: the server polls them; this asks for
+	// the last answer. Non-admins never receive `healthCheck` or this endpoint.
+	let healthChecks = $state({});
+	const healthChecksOn = $derived(adminEnabled && builtApps.apps.some((app) => app.healthCheck));
+
+	async function loadHealthChecks() {
+		try {
+			const res = await fetch('/api/admin/health-checks', { headers: { accept: 'application/json' } });
+			if (res.ok) healthChecks = (await res.json()).checks || {};
+		} catch {
+			/* keep the last answers */
+		}
+	}
+
+	$effect(() => {
+		if (!healthChecksOn) {
+			healthChecks = {};
+			return;
+		}
+		if (!browser) return;
+		loadHealthChecks();
+		const timer = setInterval(() => {
+			if (document.visibilityState === 'visible') loadHealthChecks();
+		}, 15_000);
+		const onVisible = () => document.visibilityState === 'visible' && loadHealthChecks();
+		document.addEventListener('visibilitychange', onVisible);
+		return () => {
+			clearInterval(timer);
+			document.removeEventListener('visibilitychange', onVisible);
+		};
+	});
+
+	function pingState(app) {
+		if (!app.healthCheck) return null;
+		const status = healthChecks[app.id];
+		if (!status || status.state === 'pending') return 'pending';
+		return status.state === 'online' ? 'online' : 'offline';
+	}
+
+	function pingTitle(app) {
+		const state = pingState(app);
+		if (!state) return '';
+		if (state === 'pending') return 'Checking health…';
+		const status = healthChecks[app.id];
+		if (state === 'online') {
+			return Number.isFinite(status?.latency) ? `Online (${status.latency}ms)` : 'Online';
+		}
+		return 'Offline';
+	}
+
 	// ── Search ──────────────────────────────────────────────────────────────
 	let searchInput = $state('');
 
@@ -597,6 +651,11 @@
 			<SearchBar bind:query={searchInput} apps={searchApps} {onSettingsOpen} />
 		{/snippet}
 	</Header>
+	{#if systemStatsEnabled}
+		<div class="system-stats-row">
+			<SystemStats />
+		</div>
+	{/if}
 </div>
 
 <div class="dash-toolbar">
@@ -670,6 +729,7 @@
 					{#each group.items as app (app.id)}
 						{@const size = portalSizeOf(app)}
 						{@const healthEntry = healthLine(app, health[app.id], healthNow)}
+						{@const ping = pingState(app)}
 						<div
 							class="card-wrap span-{size}"
 							role="group"
@@ -682,6 +742,7 @@
 							<a
 								class="dash-card card-{size}"
 								class:health-faded={health[app.id]?.state === 'down'}
+								class:has-ping={!!ping && !editMode}
 								href={editMode ? undefined : app.url}
 								target={editMode ? undefined : openInNewTab ? '_blank' : undefined}
 								rel={editMode ? undefined : openInNewTab ? 'noopener noreferrer' : undefined}
@@ -702,6 +763,14 @@
 										<span class="dash-sub" class:is-description={!!app.description}>{app.description || app.subtitle || urlHost(app.url)}</span>
 									{/if}
 								</span>
+								{#if ping && !editMode}
+									<span
+										class="ping-dot ping-{ping}"
+										title={pingTitle(app)}
+										aria-label={pingTitle(app)}
+										role="img"
+									></span>
+								{/if}
 							</a>
 							{#if editMode}
 								<div class="card-controls">
@@ -1167,6 +1236,7 @@
 	}
 
 	.dash-card {
+		position: relative;
 		display: flex;
 		align-items: center;
 		gap: 0.7rem;
@@ -1260,7 +1330,16 @@
 		min-width: 0;
 		flex: 1;
 	}
+	/* The admin-only status dot sits in the card's top-right corner, so its
+	   place never depends on how long the app name is. */
+	.dash-card.has-ping .dash-text {
+		padding-right: 0.8rem;
+	}
+	.dash-card.card-compact.has-ping .dash-text {
+		padding-right: 0;
+	}
 	.dash-title {
+		min-width: 0;
 		font-size: 0.76rem;
 		font-weight: 500;
 		line-height: 1.25;
@@ -1268,6 +1347,55 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		color: var(--text);
+	}
+	/* Admin-only health_check dot: green online, red offline, grey pending. */
+	.ping-dot {
+		position: absolute;
+		top: 0.42rem;
+		right: 0.5rem;
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		background: #71717a;
+		box-shadow: 0 0 0 2px var(--health-ring, rgba(20, 20, 22, 0.85));
+	}
+	.ping-dot.ping-online {
+		background: #22c55e;
+		animation: ping-pulse 2.4s ease-out infinite;
+	}
+	.ping-dot.ping-offline {
+		background: #ef4444;
+	}
+	.ping-dot.ping-pending {
+		background: #71717a;
+		opacity: 0.7;
+	}
+	:global(body.theme-light) .ping-dot {
+		--health-ring: #fff;
+	}
+	@keyframes ping-pulse {
+		0%, 100% {
+			box-shadow: 0 0 0 2px var(--health-ring, rgba(20, 20, 22, 0.85));
+		}
+		50% {
+			box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.2), 0 0 0 2px var(--health-ring, rgba(20, 20, 22, 0.85));
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.ping-dot.ping-online {
+			animation: none;
+		}
+	}
+	.system-stats-row {
+		display: flex;
+		justify-content: flex-end;
+		margin: -1.15rem 0 1.25rem;
+	}
+	@media (max-width: 767px) {
+		.system-stats-row {
+			justify-content: center;
+			margin: -0.75rem 0 1rem;
+		}
 	}
 	.dash-sub {
 		font-size: 0.65rem;

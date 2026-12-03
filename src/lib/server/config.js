@@ -12,6 +12,7 @@ import { searchLookError } from '../searchLook.js';
 import { themeBackgroundError } from '../themeBackground.js';
 import { wallpapersError, wallpaperCount, wallpaperVersion, hasResizer } from './wallpapers.js';
 import { healthError, healthSource, appHealth } from './health/config.js';
+import { healthCheckAppsError } from '../healthCheck.js';
 
 let _config = null;
 
@@ -47,7 +48,7 @@ function loadConfig() {
 		throw new Error(`${configPath} must be a YAML mapping of settings`);
 	}
 	const config = substituteEnvVars(parsed);
-	const invalid = searchOnFocusError(config.search) || searchLookError(config.search) || themeBackgroundError(config.branding) || wallpapersError(config.wallpapers) || healthError(config, flatApps(config.apps));
+	const invalid = searchOnFocusError(config.search) || searchLookError(config.search) || themeBackgroundError(config.branding) || wallpapersError(config.wallpapers) || healthError(config, flatApps(config.apps)) || healthCheckAppsError(flatApps(config.apps));
 	if (invalid) throw new Error(`Invalid setting in ${configPath}: ${invalid}`);
 	_config = config;
 	return _config;
@@ -218,14 +219,20 @@ export async function getClientConfig({ authenticated = true, user = null } = {}
 	}
 
 	const visibleApps = getAppsConfig().filter((app) => canSeeApp(app, user));
+	const admin = isAdmin(user);
 	return {
 		branding: getBranding(),
 		auth: { ...auth, password_change_url: config.auth?.password_change_url || null },
 		// The Config tab is server-side guarded; this only decides whether to
 		// draw it. `user` comes from the signed session or the dev override.
-		admin: { enabled: isAdmin(user) },
+		admin: { enabled: admin },
 		// How an app is checked stays on the server; /api/health has the answers.
-		apps: visibleApps.map(({ health, ...app }) => app),
+		// `health_check` targets are admin-only too: non-admins never receive the
+		// address, and even admins only get a boolean for the card indicator.
+		apps: visibleApps.map(({ health, health_check, ...app }) => ({
+			...app,
+			...(admin && health_check ? { healthCheck: true } : {})
+		})),
 		// Whether any of them has a check, so Configure offers the switch.
 		health: { enabled: visibleApps.some((app) => appHealth(app, healthSource(config))) },
 		customization: { enabled: config.customization?.enabled ?? false },

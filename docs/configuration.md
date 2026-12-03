@@ -185,6 +185,22 @@ Holm's server does every check and keeps the answer, so one check per `every` se
 
 Each person can turn the dots off in Configure → Widgets → **App status**; that card only appears when one of their apps has a check.
 
+### Admin-only reachability
+
+Separate from `health:`, an app can have a `health_check` target that only members of the `admins` group see. Holm's server polls it every 45 seconds with a 2.5-second timeout and shows a small dot beside the app's name: green online, red offline, grey while the first answer is pending. The target itself never leaves the server; admins receive only a boolean on the app and the answers from `/api/admin/health-checks`.
+
+```yaml
+apps:
+  - id: router
+    health_check: "10.0.0.1"              # ICMP ping, with a TCP 80/443 fallback
+  - id: nas
+    health_check: "10.0.0.20:5000"        # TCP connect
+  - id: photos
+    health_check: "https://photos.example.com/health"  # HTTP HEAD, then GET
+```
+
+Leave it blank or omit it to disable the check. An HTTP target is online on any answer below 500. A bare host or IP is pinged, and if ICMP is unavailable (common in containers) Holm tries TCP 80 and 443 before calling it offline. A malformed value stops Holm from starting and names the app, like other app fields.
+
 ## Icons
 
 Holm fetches `di:` / `si:` icons from their CDNs and serves them itself, so visitors' browsers never reach the CDNs; a full URL loads from wherever it points. Users choose Colored, White, or Grayed in the Configure panel.
@@ -213,7 +229,7 @@ Direct URLs also work: `"https://cdn.example.com/icon.svg"`.
 Users whose OIDC groups include `admins` get a **Config** tab in Configure. It reads and writes the live `config.yml` (`CONFIG_PATH`) from the browser, so day-to-day app changes don't need an SSH session and a text editor.
 
 - **Who.** The group name `admins` is fixed in code, not a setting: the editor can rewrite this file, so access must not be grantable from inside it. The check runs on the server for every `GET` and `PUT` to `/api/admin/config`; everyone else gets `403`, whether or not the tab is visible. With auth off there are no groups, so nobody is an admin.
-- **Visual editor.** A master-detail view: a searchable, filterable list of `apps:` on the left (icon, name, category from `tags[0]`, and a subtle Service badge) and a dedicated inspector on the right. Add, edit, delete (with confirmation) and reorder from the inspector header. The form groups core details (id, name, URL, icon with live preview, description), placement and visibility (Portal/Service, ordered tags, groups, `default_visible`, `self_hosted`) and collapsed optional links (`app_store`, `browser_extension`). A new app's id is slugified from its name until you edit it. Unknown app fields (`health`, `on_click`, `setup_guide`, …) are preserved, and server defaults such as `search.url` are editable from the same pane when no app is selected.
+- **Visual editor.** A master-detail view: a searchable, filterable list of `apps:` on the left (icon, name, category from `tags[0]`, and a subtle Service badge) and a dedicated inspector on the right. Add, edit, delete (with confirmation) and reorder from the inspector header. The form groups core details (id, name, URL, icon with live preview, description), an admin-only health check target, placement and visibility (Portal/Service, ordered tags, groups, `default_visible`, `self_hosted`) and collapsed optional links (`app_store`, `browser_extension`). A new app's id is slugified from its name until you edit it. Unknown app fields (`health`, `on_click`, `setup_guide`, …) are preserved, and server defaults such as `search.url` are editable from the same pane when no app is selected.
 - **Raw YAML.** The file exactly as on disk, with line numbers. Validation runs as you type and again before saving: YAML syntax, plus `id`, `name` and `url` on every app, duplicate ids, field types and the usual `search`/`branding`/`wallpapers`/`health` checks. Errors name the line and jump to it on click.
 - **Saving.** A save validates first, writes the previous file to `config.yml.bak` in the data directory (the folder that holds `holm.db`), overwrites `config.yml` directly, then reloads the in-memory config. There is no temp file and no rename in `/app`: a single-file Docker bind mount accepts a straight overwrite of the file even when its root-owned directory does not. Changes apply without a restart; the page refreshes so the dashboard shows them. If the loader rejects the new file anyway, the previous content is restored.
 - **Writable file.** The editor can open a read-only `config.yml` but disables Save and says why. In Docker the volume is mounted `:ro` by default; change it to `:rw` and recreate the container. Only `config.yml` itself must be writable by the user Holm runs as — the backup goes to the data volume, so `/app` can stay read-only.
@@ -448,7 +464,7 @@ Every key Holm reads. "Reload" means a save takes effect without a restart.
 | `database.enabled` | bool | `true` | restart | `false` = preferences in each browser only, integrations off |
 | `database.path` | path | `./data/holm.db` | restart | `DATABASE_PATH` wins |
 | `customization.enabled` | bool | `false` | yes | Without it there is no user-facing Configure panel and the grid is fixed; `admins` still get the [Config editor](#admin-config-editor) |
-| `apps[]` | list | `[]` | yes | Fields under [Apps](#apps): `id`, `name`, `url`, `icon`, `icon_mono`, `tile_color`, `self_hosted`, `default_visible`, `on_click`, `groups`, `tags` (shown on search results), `app_store`, `browser_extension`, `setup_guide`, `health` ([App health](#app-health)) |
+| `apps[]` | list | `[]` | yes | Fields under [Apps](#apps): `id`, `name`, `url`, `icon`, `icon_mono`, `tile_color`, `self_hosted`, `default_visible`, `on_click`, `groups`, `tags` (shown on search results), `app_store`, `browser_extension`, `setup_guide`, `health` ([App health](#app-health)), `health_check` ([admin-only reachability](#admin-only-reachability)) |
 | `health.source` / `url` / `api_key` / `every` / `page` | | none; `every` `60s` | yes | Where tile health comes from: `kener`, `uptime_kuma`, `gatus`, `cachet` or `http`. Any bad value, or an app with both `monitor` and `url`, is rejected like bad YAML. See [App health](#app-health) |
 | `search.enabled` / `url` / `param` / `name` / `icon` | | on, Google, `q` when the block is missing | yes | The fallback web search. A `search:` block needs `enabled: true` |
 | `search.on_focus` | `top` \| `in_place` | `top` | yes | Where the bar goes when it opens on desktop: slides up toward the top, or stays put. The default for everyone; each person can override it in Configure → Widgets → Search. Phones always pin it above the keyboard. Any other value is rejected like bad YAML, with the reason in the log |

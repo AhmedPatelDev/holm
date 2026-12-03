@@ -154,17 +154,23 @@
 	}
 	.tag-suggestions {
 		position: absolute;
-		z-index: 20;
+		z-index: 50;
 		top: calc(100% + 0.25rem);
 		left: 0;
 		right: 0;
 		display: flex;
 		flex-direction: column;
 		padding: 0.2rem;
-		border: 1px solid var(--glass-border);
+		/* Opaque elevated surface: the menu must never let the form fields and
+		   toggles underneath show through. --modal-bg is the solid theme
+		   surface (dark, light, and every named palette all define it). */
+		border: 1px solid var(--border-3, var(--glass-border));
 		border-radius: 9px;
-		background: var(--surface-2, var(--input-bg));
-		box-shadow: var(--shadow-theme, 0 10px 30px rgba(0, 0, 0, 0.35));
+		background: var(--modal-bg, #161822);
+		background-color: var(--modal-bg, #161822);
+		backdrop-filter: none;
+		-webkit-backdrop-filter: none;
+		box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.45), 0 8px 10px -6px rgba(0, 0, 0, 0.35);
 		max-height: 11rem;
 		overflow-y: auto;
 	}

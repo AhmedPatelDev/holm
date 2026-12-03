@@ -69,6 +69,7 @@ export function buildAppsFromConfig(appsConfig) {
 		extension: item.browser_extension || null,
 		subtitle: item.setup_guide?.subtitle || null,
 		tags: Array.isArray(item.tags) ? item.tags : [],
+		healthCheck: item.healthCheck === true,
 		onClick: clickAction(item)
 	}));
 

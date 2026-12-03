@@ -123,6 +123,10 @@ customization:
 #                   ("nextcloud"): that one. Or { url, every, enabled }: Holm checks the URL
 #                   itself, every 30s or more; enabled: false turns it off and keeps the rest.
 #                   An app whose monitor can't be found is named in the log and gets no dot.
+#   health_check    Optional admin-only reachability target. An IP ("10.0.0.4"), a
+#                   host:port ("10.0.0.4:8080"), or an http(s) URL. Blank/omitted
+#                   disables it. Holm checks every 45s and only users in the "admins"
+#                   group see the status dot; the target never reaches other users.
 apps:
   - id: photos
     name: "Photos"
@@ -156,6 +160,7 @@ apps:
     self_hosted: true
     default_visible: true
     # health: nextcloud                 # a monitor in health.source, by its tag or name
+    # health_check: "10.0.0.4:8080"     # admin-only TCP reachability dot
     tags: ["productivity", "selfhosted"]
     app_store:
       ios: "https://apps.apple.com/app/nextcloud/id1125420102"

@@ -5,6 +5,7 @@
 // The server still repeats its richer setting validators after this passes.
 
 import yaml from 'js-yaml';
+import { healthCheckError } from './healthCheck.js';
 
 const isMapping = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
 const isText = (value) => typeof value === 'string';
@@ -247,6 +248,18 @@ export function validateConfigObject(config, raw = '') {
 							field: 'browser_extension'
 						})
 					);
+				}
+				if (app.health_check !== undefined) {
+					const healthCheckProblem = healthCheckError(app.health_check);
+					if (healthCheckProblem) {
+						errors.push(
+							error(`${label}: health_check ${healthCheckProblem}.`, raw, {
+								path: `${label}.health_check`,
+								appIndex,
+								field: 'health_check'
+							})
+						);
+					}
 				}
 				if (app.icon !== undefined && !isText(app.icon) && !isMapping(app.icon)) {
 					errors.push(

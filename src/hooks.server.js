@@ -3,6 +3,7 @@ import { dirname, join } from 'path';
 import { getConfig, getIntegrationsConfig, getAppsConfig } from '$lib/server/config.js';
 import { healthSource } from '$lib/server/health/config.js';
 import { healthFor } from '$lib/server/health/index.js';
+import { startHealthCheckLoop } from '$lib/server/health/checks.js';
 import { getMasterKey } from '$lib/server/secrets.js';
 import { resolveDbPath } from '$lib/server/db.js';
 import { parseFrameAncestors, allowFraming } from '$lib/server/framing.js';
@@ -49,6 +50,8 @@ export function init() {
 	// The first health checks start now, so an app whose monitor can't be
 	// found is named in the log at startup rather than on the first visit.
 	healthFor(getAppsConfig(), healthSource(config));
+	// Admin-only per-app health_check targets poll in the background.
+	startHealthCheckLoop();
 }
 
 // Response headers for every request. The Content-Security-Policy itself is

@@ -5,6 +5,7 @@
 	import AppIcon from '$lib/components/AppIcon.svelte';
 	import TagInput from '$lib/components/TagInput.svelte';
 	import { resolveIcon } from '$lib/apps.js';
+	import { healthCheckError } from '$lib/healthCheck.js';
 	import {
 		configToYaml,
 		flattenApps,
@@ -218,6 +219,7 @@
 			default_visible: app.default_visible !== false,
 			groups: Array.isArray(app.groups) ? [...app.groups] : [],
 			tags: Array.isArray(app.tags) ? [...app.tags] : [],
+			health_check: typeof app.health_check === 'string' ? app.health_check : '',
 			app_store: {
 				ios: typeof app.app_store?.ios === 'string' ? app.app_store.ios : '',
 				android: typeof app.app_store?.android === 'string' ? app.app_store.android : ''
@@ -271,6 +273,7 @@
 			default_visible: true,
 			groups: [],
 			tags: [],
+			health_check: '',
 			app_store: { ios: '', android: '' },
 			browser_extension: ''
 		};
@@ -341,6 +344,12 @@
 			formError = 'URL is required.';
 			return false;
 		}
+		const healthCheck = form.health_check.trim();
+		const healthCheckProblem = healthCheckError(healthCheck);
+		if (healthCheckProblem) {
+			formError = `Health Check Target ${healthCheckProblem}.`;
+			return false;
+		}
 		if (apps.some((app, index) => index !== editor.index && app.id === id)) {
 			formError = `Another app already uses the id "${id}".`;
 			return false;
@@ -370,6 +379,9 @@
 		else delete app.groups;
 		if (form.tags.length) app.tags = [...form.tags];
 		else delete app.tags;
+
+		if (healthCheck) app.health_check = healthCheck;
+		else delete app.health_check;
 
 		const store = { ...(original.app_store || {}) };
 		const ios = form.app_store.ios.trim();
@@ -860,6 +872,22 @@
 											<span class="hint">Dashboard Icons (<code>di:</code>), Simple Icons (<code>si:</code>), a full URL, or blank for a letter tile.</span>
 										{/if}
 									</div>
+								</div>
+							</div>
+
+							<div class="group">
+								<div class="group-head">Health check</div>
+								<div class="form-grid">
+									<label class="field-label span-2">
+										<span>Health Check Target (IP / Host:Port)</span>
+										<input
+											class="field mono"
+											type="text"
+											bind:value={editor.form.health_check}
+											placeholder="10.0.0.4:8080 or https://app.example.com/health"
+										/>
+										<span class="hint">Admin-only. Leave blank to disable. Accepts an IP, host:port, or http(s) URL; checks run every 45s.</span>
+									</label>
 								</div>
 							</div>
 
