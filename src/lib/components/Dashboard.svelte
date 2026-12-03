@@ -560,8 +560,9 @@
 	function pingTitle(app) {
 		const state = pingState(app);
 		if (!state) return '';
-		if (state === 'pending') return 'Checking health…';
 		const status = healthChecks[app.id];
+		if (state === 'pending') return status?.detail || 'Checking health…';
+		if (status?.detail) return status.detail;
 		if (state === 'online') {
 			return Number.isFinite(status?.latency) ? `Online (${status.latency}ms)` : 'Online';
 		}
@@ -765,7 +766,7 @@
 								</span>
 								{#if ping && !editMode}
 									<span
-										class="ping-dot ping-{ping}"
+										class="ping-badge ping-{ping}"
 										title={pingTitle(app)}
 										aria-label={pingTitle(app)}
 										role="img"
@@ -1237,6 +1238,7 @@
 
 	.dash-card {
 		position: relative;
+		overflow: hidden;
 		display: flex;
 		align-items: center;
 		gap: 0.7rem;
@@ -1330,10 +1332,10 @@
 		min-width: 0;
 		flex: 1;
 	}
-	/* The admin-only status dot sits in the card's top-right corner, so its
+	/* The admin-only status wedge sits in the card's top-right corner, so its
 	   place never depends on how long the app name is. */
 	.dash-card.has-ping .dash-text {
-		padding-right: 0.8rem;
+		padding-right: 1.1rem;
 	}
 	.dash-card.card-compact.has-ping .dash-text {
 		padding-right: 0;
@@ -1348,43 +1350,28 @@
 		white-space: nowrap;
 		color: var(--text);
 	}
-	/* Admin-only health_check dot: green online, red offline, grey pending. */
-	.ping-dot {
+	/* Admin-only health_check corner wedge: green online, red offline, slate pending. */
+	.ping-badge {
 		position: absolute;
-		top: 0.42rem;
-		right: 0.5rem;
-		width: 7px;
-		height: 7px;
-		border-radius: 50%;
-		background: #71717a;
-		box-shadow: 0 0 0 2px var(--health-ring, rgba(20, 20, 22, 0.85));
+		top: 0;
+		right: 0;
+		z-index: 1;
+		width: 16px;
+		height: 16px;
+		clip-path: polygon(100% 0, 0 0, 100% 100%);
+		background: #64748b;
+		box-shadow: inset 0 0 6px rgba(255, 255, 255, 0.16);
 	}
-	.ping-dot.ping-online {
-		background: #22c55e;
-		animation: ping-pulse 2.4s ease-out infinite;
+	.ping-badge.ping-online {
+		background: #10b981;
+		box-shadow: inset 0 0 7px rgba(255, 255, 255, 0.4);
 	}
-	.ping-dot.ping-offline {
+	.ping-badge.ping-offline {
 		background: #ef4444;
+		box-shadow: inset 0 0 7px rgba(255, 255, 255, 0.36);
 	}
-	.ping-dot.ping-pending {
-		background: #71717a;
-		opacity: 0.7;
-	}
-	:global(body.theme-light) .ping-dot {
-		--health-ring: #fff;
-	}
-	@keyframes ping-pulse {
-		0%, 100% {
-			box-shadow: 0 0 0 2px var(--health-ring, rgba(20, 20, 22, 0.85));
-		}
-		50% {
-			box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.2), 0 0 0 2px var(--health-ring, rgba(20, 20, 22, 0.85));
-		}
-	}
-	@media (prefers-reduced-motion: reduce) {
-		.ping-dot.ping-online {
-			animation: none;
-		}
+	.ping-badge.ping-pending {
+		background: #64748b;
 	}
 	.system-stats-row {
 		display: flex;

@@ -187,7 +187,7 @@ Each person can turn the dots off in Configure → Widgets → **App status**; t
 
 ### Admin-only reachability
 
-Separate from `health:`, an app can have a `health_check` target that only members of the `admins` group see. Holm's server polls it every 45 seconds with a 2.5-second timeout and shows a small dot beside the app's name: green online, red offline, grey while the first answer is pending. The target itself never leaves the server; admins receive only a boolean on the app and the answers from `/api/admin/health-checks`.
+Separate from `health:`, an app can have a `health_check` target that only members of the `admins` group see. Holm's server polls it every 45 seconds with a 2.5-second timeout and shows a small wedge in the card's top-right corner: green online, red offline, grey while the first answer is pending. The target itself never leaves the server; admins receive only a boolean on the app and the answers from `/api/admin/health-checks`.
 
 ```yaml
 apps:
@@ -197,9 +197,11 @@ apps:
     health_check: "10.0.0.20:5000"        # TCP connect
   - id: photos
     health_check: "https://photos.example.com/health"  # HTTP HEAD, then GET
+  - id: fail2ban
+    health_check: "docker://fail2ban"      # Docker inspect over /var/run/docker.sock
 ```
 
-Leave it blank or omit it to disable the check. An HTTP target is online on any answer below 500. A bare host or IP is pinged, and if ICMP is unavailable (common in containers) Holm tries TCP 80 and 443 before calling it offline. A malformed value stops Holm from starting and names the app, like other app fields.
+Leave it blank or omit it to disable the check. An HTTP target is online on any answer below 500. A bare host or IP is pinged, and if ICMP is unavailable (common in containers) Holm tries TCP 80 and 443 before calling it offline. A `docker://` target is online when the container is running and not unhealthy; stopped, missing, or unhealthy containers are offline, and an unmounted Docker socket is reported in the tooltip. A malformed value stops Holm from starting and names the app, like other app fields.
 
 ## Icons
 

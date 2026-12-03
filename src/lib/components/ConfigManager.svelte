@@ -879,14 +879,14 @@
 								<div class="group-head">Health check</div>
 								<div class="form-grid">
 									<label class="field-label span-2">
-										<span>Health Check Target (IP / Host:Port)</span>
+										<span>Health Check Target (IP / Host:Port / Docker)</span>
 										<input
 											class="field mono"
 											type="text"
 											bind:value={editor.form.health_check}
-											placeholder="10.0.0.4:8080 or https://app.example.com/health"
+											placeholder="e.g. 10.0.0.4:8080, https://..., or docker://fail2ban"
 										/>
-										<span class="hint">Admin-only. Leave blank to disable. Accepts an IP, host:port, or http(s) URL; checks run every 45s.</span>
+										<span class="hint">Admin-only. Leave blank to disable. Accepts an IP, host:port, http(s) URL, or docker://container; checks run every 45s.</span>
 									</label>
 								</div>
 							</div>

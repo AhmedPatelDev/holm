@@ -17,6 +17,8 @@ COPY --from=build /app/package.json .
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/static ./static
 COPY config.example.yml config.minimal.yml config.demo.yml privacy.md ./
+# gcompat supplies the glibc shim for host-injected nvidia-smi binaries.
+RUN apk add --no-cache gcompat
 RUN mkdir -p /app/data && chown node:node /app/data
 
 ENV CONFIG_PATH=/app/config.yml

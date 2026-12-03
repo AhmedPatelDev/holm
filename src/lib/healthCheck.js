@@ -6,11 +6,13 @@
 //   10.0.0.4              an ICMP ping (with a TCP fallback)
 //   10.0.0.4:8080         a TCP connect check
 //   https://app/ping      an HTTP HEAD/GET check
+//   docker://fail2ban     a local Docker container inspect
 //
 // An empty string means "no check", which is how the editor stores a blank
 // Health Check Target field.
 
-const INVALID = 'must be an IP address, host:port, or http(s) URL';
+const INVALID = 'must be an IP address, host:port, http(s) URL, or docker://container';
+const DOCKER_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
 
 const isHttpUrl = (value) => {
 	try {
@@ -33,8 +35,8 @@ const isIpv6 = (value) => {
 
 /**
  * What a `health_check` value means, or null when it is blank or invalid.
- * `{ kind: 'http', url }`, `{ kind: 'tcp', host, port }` or
- * `{ kind: 'icmp', host }`.
+ * `{ kind: 'http', url }`, `{ kind: 'tcp', host, port }`,
+ * `{ kind: 'icmp', host }` or `{ kind: 'docker', name }`.
  */
 export function parseHealthCheck(value) {
 	if (typeof value !== 'string') return null;
@@ -43,6 +45,11 @@ export function parseHealthCheck(value) {
 
 	if (/^https?:\/\//i.test(raw)) {
 		return isHttpUrl(raw) ? { kind: 'http', url: raw } : null;
+	}
+
+	if (/^docker:\/\//i.test(raw)) {
+		const name = raw.slice('docker://'.length);
+		return DOCKER_NAME.test(name) ? { kind: 'docker', name } : null;
 	}
 
 	let host;

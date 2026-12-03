@@ -7,8 +7,10 @@
 //   health_check: 10.0.0.4          → ICMP ping, with TCP 80/443 fallback
 //   health_check: 10.0.0.4:8080     → TCP connect
 //   health_check: https://app/ping  → HTTP HEAD, then GET if HEAD is refused
+//   health_check: docker://name     → Docker inspect over the local socket
 
 import { execFile } from 'child_process';
+import http from 'http';
 import net from 'net';
 import { getAppsConfig } from '../config.js';
 import { parseHealthCheck } from '../../healthCheck.js';
@@ -16,6 +18,7 @@ import { parseHealthCheck } from '../../healthCheck.js';
 export const CHECK_INTERVAL = 45_000;
 export const CHECK_TIMEOUT = 2_500;
 const FALLBACK_TIMEOUT = 1_200;
+const DOCKER_SOCKET = '/var/run/docker.sock';
 
 const cache = new Map();
 const pending = new Map();
@@ -74,6 +77,77 @@ function checkTcp(host, port, timeout = CHECK_TIMEOUT) {
 	});
 }
 
+function checkDocker(name) {
+	return new Promise((resolve) => {
+		const started = Date.now();
+		let done = false;
+		const finish = (result) => {
+			if (done) return;
+			done = true;
+			resolve(result);
+		};
+
+		const req = http.request(
+			{
+				socketPath: DOCKER_SOCKET,
+				path: `/containers/${encodeURIComponent(name)}/json`,
+				method: 'GET',
+				timeout: CHECK_TIMEOUT,
+				headers: { accept: 'application/json' }
+			},
+			(res) => {
+				let body = '';
+				res.setEncoding('utf8');
+				res.on('data', (chunk) => {
+					if (body.length < 1_000_000) body += chunk;
+				});
+				res.on('error', () =>
+					finish({ state: 'offline', latency: null, detail: 'Socket unavailable' })
+				);
+				res.on('end', () => {
+					const latency = Date.now() - started;
+					if (res.statusCode === 404) {
+						return finish({ state: 'offline', latency, detail: 'Not found' });
+					}
+					if (res.statusCode !== 200) {
+						return finish({ state: 'offline', latency, detail: `HTTP ${res.statusCode}` });
+					}
+
+					let data;
+					try {
+						data = JSON.parse(body);
+					} catch {
+						return finish({ state: 'offline', latency, detail: 'Invalid response' });
+					}
+
+					const state = data?.State || {};
+					const health = state.Health?.Status;
+					if (state.Running !== true) {
+						return finish({ state: 'offline', latency, detail: 'Stopped' });
+					}
+					if (health === 'unhealthy') {
+						return finish({ state: 'offline', latency, detail: 'Unhealthy' });
+					}
+					return finish({
+						state: 'online',
+						latency,
+						detail: health === 'starting' ? 'Starting' : 'Running'
+					});
+				});
+			}
+		);
+
+		req.on('timeout', () => {
+			req.destroy();
+			finish({ state: 'offline', latency: null, detail: 'Timed out' });
+		});
+		req.on('error', () =>
+			finish({ state: 'offline', latency: null, detail: 'Socket unavailable' })
+		);
+		req.end();
+	});
+}
+
 function pingOnce(host) {
 	return new Promise((resolve) => {
 		const started = Date.now();
@@ -114,6 +188,7 @@ export function checkTarget(target, { fetch = globalThis.fetch } = {}) {
 	if (!target) return Promise.resolve({ state: 'offline', latency: null });
 	if (target.kind === 'http') return checkHttp(fetch, target.url);
 	if (target.kind === 'tcp') return checkTcp(target.host, target.port);
+	if (target.kind === 'docker') return checkDocker(target.name);
 	return checkIcmp(target.host);
 }
 
@@ -129,7 +204,13 @@ function checkApp(app) {
 	const targetSignature = signature(app);
 	const current = cache.get(app.id);
 	if (!current || current.target !== targetSignature) {
-		cache.set(app.id, { target: targetSignature, state: 'pending', latency: null, checkedAt: 0 });
+		cache.set(app.id, {
+			target: targetSignature,
+			state: 'pending',
+			latency: null,
+			detail: null,
+			checkedAt: 0
+		});
 	}
 	if (pending.has(app.id)) return pending.get(app.id);
 
@@ -139,6 +220,7 @@ function checkApp(app) {
 				target: targetSignature,
 				state: result.state,
 				latency: Number.isFinite(result.latency) ? result.latency : null,
+				detail: typeof result.detail === 'string' ? result.detail : null,
 				checkedAt: Date.now()
 			});
 		})
@@ -147,6 +229,7 @@ function checkApp(app) {
 				target: targetSignature,
 				state: 'offline',
 				latency: null,
+				detail: null,
 				checkedAt: Date.now()
 			});
 		})
@@ -184,8 +267,9 @@ export function startHealthCheckLoop() {
 }
 
 /**
- * `{ [app id]: { state, latency?, checkedAt? } }` for configured apps. Never
- * includes the target, so the admin API can't leak internal addresses.
+ * `{ [app id]: { state, latency?, detail?, checkedAt? } }` for configured
+ * apps. Never includes the target, so the admin API can't leak internal
+ * addresses or container names.
  */
 export function getHealthChecks() {
 	startHealthCheckLoop();
@@ -205,6 +289,7 @@ export function getHealthChecks() {
 		out[app.id] = {
 			state: entry.state,
 			...(Number.isFinite(entry.latency) ? { latency: entry.latency } : {}),
+			...(entry.detail ? { detail: entry.detail } : {}),
 			...(entry.checkedAt ? { checkedAt: entry.checkedAt } : {})
 		};
 	}

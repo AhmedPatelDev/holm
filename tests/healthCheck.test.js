@@ -22,6 +22,18 @@ test('parseHealthCheck: bare IP, host:port and http(s) URL', () => {
 	assert.deepEqual(parseHealthCheck('::1'), { kind: 'icmp', host: '::1' });
 });
 
+test('parseHealthCheck: docker:// container names', () => {
+	assert.deepEqual(parseHealthCheck('docker://fail2ban'), { kind: 'docker', name: 'fail2ban' });
+	assert.deepEqual(parseHealthCheck('docker://gluetun'), { kind: 'docker', name: 'gluetun' });
+	assert.deepEqual(parseHealthCheck('docker://my.container_1'), {
+		kind: 'docker',
+		name: 'my.container_1'
+	});
+	assert.equal(parseHealthCheck('docker://'), null);
+	assert.equal(parseHealthCheck('docker://bad/name'), null);
+	assert.equal(parseHealthCheck('docker://bad name'), null);
+});
+
 test('parseHealthCheck: blanks are disabled, junk is rejected', () => {
 	assert.equal(parseHealthCheck(''), null);
 	assert.equal(parseHealthCheck('   '), null);
