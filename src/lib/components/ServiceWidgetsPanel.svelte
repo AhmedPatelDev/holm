@@ -3,7 +3,14 @@
 	import { resolveIcon } from '$lib/apps.js';
 	import AppIcon from '$lib/components/AppIcon.svelte';
 
-	let { telemetryMode = 'numbers', onTelemetryModeChange = () => {} } = $props();
+	let {
+		telemetryMode = 'numbers',
+		onTelemetryModeChange = () => {},
+		telemetryEnabled = true,
+		onTelemetryEnabledChange = () => {},
+		serviceHealthEnabled = true,
+		onServiceHealthEnabledChange = () => {}
+	} = $props();
 
 	let loading = $state(true);
 	let loadError = $state('');
@@ -249,10 +256,26 @@
 	</header>
 
 	<section class="mb-5 rounded-xl border border-border-card bg-surface-input/30 p-4" aria-labelledby="telemetry-settings-title">
-		<div class="text-[0.8rem] font-semibold text-content" id="telemetry-settings-title">System telemetry</div>
-		<p class="text-[0.68rem] text-content-dim mt-1 max-w-2xl leading-relaxed">
-			Choose how the Dashboard telemetry strip shows CPU, GPU and RAM.
-		</p>
+		<div class="flex items-start justify-between gap-3">
+			<div class="min-w-0">
+				<div class="text-[0.8rem] font-semibold text-content" id="telemetry-settings-title">System telemetry</div>
+				<p class="text-[0.68rem] text-content-dim mt-1 max-w-2xl leading-relaxed">
+					Choose how the Dashboard telemetry strip shows CPU, GPU and RAM.
+				</p>
+			</div>
+			<label
+				class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[0.66rem] text-content-dim border border-border-card cursor-pointer shrink-0"
+				title="Show System Telemetry on the Dashboard tab"
+			>
+				<input
+					type="checkbox"
+					class="accent-current"
+					checked={telemetryEnabled}
+					onchange={(event) => onTelemetryEnabledChange(event.currentTarget.checked)}
+				/>
+				<span>Enabled</span>
+			</label>
+		</div>
 		<div class="mt-3 flex flex-wrap items-center gap-2.5">
 			<span class="text-[0.62rem] font-medium text-content-dim uppercase tracking-wider">Display</span>
 			<div class="segmented" role="radiogroup" aria-label="Telemetry display">
@@ -273,6 +296,29 @@
 					onclick={() => onTelemetryModeChange('meters')}
 				>Sparklines &amp; Values</button>
 			</div>
+		</div>
+	</section>
+
+	<section class="mb-5 rounded-xl border border-border-card bg-surface-input/30 p-4" aria-labelledby="service-health-settings-title">
+		<div class="flex items-start justify-between gap-3">
+			<div class="min-w-0">
+				<div class="text-[0.8rem] font-semibold text-content" id="service-health-settings-title">Service Health / Uptime Summary</div>
+				<p class="text-[0.68rem] text-content-dim mt-1 max-w-2xl leading-relaxed">
+					Aggregate live online and offline status across configured Portal Apps and Services on the Dashboard.
+				</p>
+			</div>
+			<label
+				class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[0.66rem] text-content-dim border border-border-card cursor-pointer shrink-0"
+				title="Show Service Health on the Dashboard tab"
+			>
+				<input
+					type="checkbox"
+					class="accent-current"
+					checked={serviceHealthEnabled}
+					onchange={(event) => onServiceHealthEnabledChange(event.currentTarget.checked)}
+				/>
+				<span>Enabled</span>
+			</label>
 		</div>
 	</section>
 

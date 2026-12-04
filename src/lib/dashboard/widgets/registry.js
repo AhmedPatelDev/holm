@@ -16,6 +16,7 @@
 //   icon           optional SVG path for the Configure list
 
 import SystemTelemetryWidget from './SystemTelemetryWidget.svelte';
+import ServiceHealthWidget from './ServiceHealthWidget.svelte';
 import {
 	enabledDashboardWidgets as enabledLayout,
 	moveWidget,
@@ -36,6 +37,17 @@ export const DASHBOARD_WIDGETS = [
 		variant: 'strip',
 		defaultConfig: {},
 		icon: 'M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3M6 6h12v12H6z'
+	},
+	{
+		id: 'service-health',
+		title: 'Service Health',
+		description: 'Online and offline summary across configured Apps and Services',
+		defaultSpan: 4,
+		defaultEnabled: true,
+		component: ServiceHealthWidget,
+		variant: 'card',
+		defaultConfig: {},
+		icon: 'M3 12h4l3-8 4 16 3-8h4'
 	}
 ];
 

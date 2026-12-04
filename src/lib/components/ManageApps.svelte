@@ -78,6 +78,12 @@
 	const visibleDashboardWidgets = $derived(
 		dashboardWidgets.filter((widget) => getDashboardWidget(widget.id))
 	);
+	const telemetryWidgetEnabled = $derived(
+		dashboardWidgets.find((widget) => widget.id === 'system-telemetry')?.enabled !== false
+	);
+	const serviceHealthWidgetEnabled = $derived(
+		dashboardWidgets.find((widget) => widget.id === 'service-health')?.enabled !== false
+	);
 	let containerWidth = $state($prefs.containerWidth || 'wide');
 	let textScale = $state($prefs.textScale ?? 100);
 	let particlesEnabled = $state($prefs.particlesEnabled === true);
@@ -273,10 +279,14 @@
 		prefs.update(p => ({ ...p, dashboardWidgets: next }));
 	}
 
+	function setDashboardWidgetEnabled(id, enabled) {
+		saveDashboardWidgets(setDashboardWidgetEnabledState(dashboardWidgets, id, enabled));
+	}
+
 	function toggleDashboardWidget(id) {
 		const row = dashboardWidgets.find((widget) => widget.id === id);
 		if (!row) return;
-		saveDashboardWidgets(setDashboardWidgetEnabledState(dashboardWidgets, id, !row.enabled));
+		setDashboardWidgetEnabled(id, !row.enabled);
 	}
 
 	function moveDashboardWidget(id, direction) {
@@ -1114,7 +1124,14 @@
 
 				{:else if activeTab === 'integrations'}
 				<!-- ═══ INTEGRATIONS TAB (admins) ═══ -->
-				<ServiceWidgetsPanel {telemetryMode} onTelemetryModeChange={setTelemetryMode} />
+				<ServiceWidgetsPanel
+					{telemetryMode}
+					onTelemetryModeChange={setTelemetryMode}
+					telemetryEnabled={telemetryWidgetEnabled}
+					onTelemetryEnabledChange={(enabled) => setDashboardWidgetEnabled('system-telemetry', enabled)}
+					serviceHealthEnabled={serviceHealthWidgetEnabled}
+					onServiceHealthEnabledChange={(enabled) => setDashboardWidgetEnabled('service-health', enabled)}
+				/>
 
 				{:else if activeTab === 'config'}
 				<!-- ═══ CONFIG TAB (admins) ═══ -->

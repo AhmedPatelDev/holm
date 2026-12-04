@@ -252,6 +252,17 @@
 	// returns intact. The context is also available to future widget modules.
 	const telemetry = $state({ stats: null, history: createTelemetryHistory() });
 	setContext('dashboard-telemetry', telemetry);
+	setContext('dashboard-service-health', {
+		get apps() {
+			return builtApps.apps;
+		},
+		get healthChecks() {
+			return healthChecks;
+		},
+		get health() {
+			return health;
+		}
+	});
 	const inlineHealthLabels = $derived(adminEnabled && $prefs.inlineHealthLabels === true);
 	const categoryCardSizes = $derived($prefs.categoryCardSizes || {});
 	const categoryLayoutDefaults = $derived(siteConfig?.category_layouts || {});
@@ -651,7 +662,12 @@
 		} catch {}
 		healthNow = Date.now();
 	}
-	const healthOn = $derived(siteConfig?.health?.enabled && $prefs.healthDots !== false);
+	const showHealthDots = $derived(siteConfig?.health?.enabled && $prefs.healthDots !== false);
+	const serviceHealthActive = $derived(
+		adminEnabled && activeDashboardWidgets.some((widget) => widget.id === 'service-health')
+	);
+	const healthOn = $derived(siteConfig?.health?.enabled && (showHealthDots || serviceHealthActive));
+	const portalHealth = $derived(showHealthDots ? health : {});
 	$effect(() => {
 		if (!healthOn) health = {};
 		if (!browser || !builtApps.apps.length || !healthOn) return;
@@ -945,7 +961,7 @@
 					<div class="card-grid size-{groupCardSize} width-{containerWidth}">
 						{#each group.items as app (app.id)}
 							{@const size = portalSizeOf(app, group.name)}
-							{@const healthEntry = healthLine(app, health[app.id], healthNow)}
+							{@const healthEntry = healthLine(app, portalHealth[app.id], healthNow)}
 							{@const ping = pingState(app)}
 							<div
 								class="card-wrap span-{size}"
@@ -958,7 +974,7 @@
 							>
 								<a
 									class="dash-card card-{size}"
-									class:health-faded={health[app.id]?.state === 'down'}
+									class:health-faded={portalHealth[app.id]?.state === 'down'}
 									class:has-ping={!!ping && !editMode}
 									class:has-health-label={!!ping && inlineHealthLabels && !editMode}
 									class:icon-bare={app.iconStyle === 'bare'}
@@ -968,7 +984,7 @@
 									target={editMode ? undefined : openInNewTab ? '_blank' : undefined}
 									rel={editMode ? undefined : openInNewTab ? 'noopener noreferrer' : undefined}
 									title={healthEntry ? undefined : app.name}
-									aria-label={healthLabel(app, health[app.id])}
+									aria-label={healthLabel(app, portalHealth[app.id])}
 									onclick={(e) => onPortalClick(e, app)}
 									oncontextmenu={editMode ? undefined : (e) => showContext(app, e)}
 								>
@@ -1205,7 +1221,7 @@
 		app={contextApp}
 		anchor={contextAnchor}
 		hasGuide={!!setupGuides[contextApp.name]}
-		health={healthLine(contextApp, health[contextApp.id], healthNow)}
+		health={healthLine(contextApp, portalHealth[contextApp.id], healthNow)}
 		onopen={(app) => recordAppOpen(app.id)}
 		onguide={openGuide}
 		onclose={() => (contextApp = null)}
