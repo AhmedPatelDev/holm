@@ -236,213 +236,23 @@ search:
   # transparency: theme                      # theme (follows Glass) or solid; each person can override it
   # hints: rotating                          # rotating (typed out in turn) or still; each person can override it
 
-# ── Integrations ────────────────────────────────────────────
-# Pluggable third-party app adapters. Shipped adapters: Immich, Paperless,
-# Nextcloud, Planka, Karakeep, Linkwarden, Jellyfin, Plex, Navidrome,
-# Audiobookshelf, Mealie, Seerr, Calendar (CalDAV), Miniflux, Komga, Kavita,
-# Papra, Thingport, Memos, Plane, GitHub, Gitea. Add more in
-# src/lib/server/integrations/.
+# Service widgets
+# Live metrics on Apps and Services cards are attached in
+# Configure - Integrations by an admin. Each widget stores its upstream URL
+# and credentials on the server, encrypted at rest, and only the selected
+# metric values are sent to the page. Supported widgets: Immich, Paperless-ngx,
+# Mealie, Calendar (ICS), Homebox, Radarr, Sonarr, Prowlarr, Bazarr, Tdarr,
+# SABnzbd, qBittorrent, Gluetun, TrueNAS, Pi-hole, Uptime Kuma, Portainer,
+# Caddy, Backrest, Jellyfin, Jellyseerr/Seerr, Audiobookshelf, BookOrbit and
+# Home Assistant.
 #
-# Each key must match the adapter's `id`. If an app in the section above has
-# the same `id`, the integration uses its icon; otherwise the adapter's own.
-# For example, `integrations.immich` resolves its icon from the app with
-# `id: immich` in the apps list.
-#
-# Each integration only appears in user settings if it's listed here. Users
-# then connect to it (paste credentials, hit Test) on a per-account basis;
-# credentials are encrypted at rest with HOLM_SECRET_KEY.
-#
-# Set default_url on every integration: it pins the server URL for all users.
-# Without it, a user can point the integration at any http(s) host Holm can
-# reach, inside your network too, and Holm logs a warning at startup.
-#
-# ── Master encryption key ─────────────────────────────────
-# Per-user integration credentials are encrypted at rest with AES-256-GCM.
-# Resolution order:
-#   1. HOLM_SECRET_KEY env var  — 32 bytes hex or base64. RECOMMENDED for prod.
-#      Set but malformed stops Holm from starting. It also signs sessions.
-#   2. .integrations-key next to the SQLite DB — auto-generated on first boot, chmod 0600.
-#
-# Threat model: with the file fallback, the key sits next to the SQLite DB.
-# An attacker who exfiltrates the whole data directory has both the
-# ciphertext and the key. The env-var path is the only one that protects
-# against whole-data-dir leaks. Set HOLM_SECRET_KEY in production.
+# Credentials are encrypted with AES-256-GCM. Set HOLM_SECRET_KEY in the
+# environment in production (32 bytes, hex or base64). Without it, Holm
+# generates .holm-key next to the SQLite DB, which means anyone with a copy of
+# the data directory also has the key. It also signs sessions.
 #
 # Generate one with:
 #   openssl rand -hex 32
-#
-integrations:
-  immich:
-    enabled: true                             # false hides it, as does leaving the block out; a block without enabled is on
-    name: "Photos"                            # Optional — overrides adapter's default display name
-    shortcut: "photos"                        # Optional — !<shortcut> in the search bar scopes results to this integration (adapter default shown)
-    default_url: "https://photos.example.com" # Pins the server URL for every user (checked on the server)
-    # tip: "Find your API key under Account settings"   # Optional hint on the connect card
-    surfaces:                                 # Which surfaces this instance is allowed to power
-      search: true                            # Photo search in the search bar
-      widgets: false                          # Navidrome's player, the Calendar's reminders and upcoming events
-  paperless:
-    enabled: true
-    name: "Paperless"
-    default_url: "https://paperless.example.com"
-    surfaces:
-      search: true
-      widgets: false
-  nextcloud:
-    enabled: true
-    name: "Cloud"
-    default_url: "https://cloud.example.com"
-    surfaces:
-      search: true
-      widgets: false
-  planka:
-    enabled: true
-    name: "Planka"
-    default_url: "https://planka.example.com"
-    # cache_ttl: 300                          # Seconds Planka cards are cached per user (default 300)
-    surfaces:
-      search: true
-      widgets: false
-  karakeep:
-    enabled: true
-    name: "Bookmarks"
-    default_url: "https://karakeep.example.com"
-    surfaces:
-      search: true
-      widgets: false
-  # No di: icon exists for Linkwarden; give an app with id: linkwarden
-  # icon: "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/linkwarden.png"
-  linkwarden:
-    enabled: true
-    name: "Linkwarden"
-    default_url: "https://linkwarden.example.com"
-    surfaces:
-      search: true
-      widgets: false
-  jellyfin:
-    enabled: true
-    name: "Jellyfin"
-    default_url: "https://jellyfin.example.com"
-    surfaces:
-      search: true
-      widgets: false
-  plex:
-    enabled: true
-    name: "Plex"
-    default_url: "https://plex.example.com"
-    surfaces:
-      search: true
-      widgets: false
-  navidrome:
-    enabled: true
-    name: "Music"
-    default_url: "https://music.example.com"
-    surfaces:
-      search: true
-      widgets: true                           # Player: users can turn on playing songs from search in Holm
-  audiobookshelf:
-    enabled: true
-    name: "Audiobooks"
-    default_url: "https://audiobooks.example.com"
-    surfaces:
-      search: true
-      widgets: false
-  mealie:
-    enabled: true
-    name: "Recipes"
-    default_url: "https://recipes.example.com"
-    surfaces:
-      search: true
-      widgets: false
-  seerr:
-    enabled: true
-    name: "Requests"
-    default_url: "https://seerr.example.com"  # Needed: users connect automatically through Jellyfin or Plex, at this URL
-    surfaces:
-      search: true
-      widgets: false
-  caldav:
-    enabled: true
-    name: "Calendar"
-    # default_url: "https://cloud.example.com/remote.php/dav"  # Optional: pins every user to one CalDAV server
-    surfaces:
-      search: true
-      widgets: true                           # Reminders: users can turn on event reminders on the page
-  miniflux:
-    enabled: true
-    name: "News"
-    default_url: "https://miniflux.example.com"
-    surfaces:
-      search: true
-      widgets: false
-  komga:
-    enabled: true
-    name: "Comics"
-    default_url: "https://komga.example.com"
-    surfaces:
-      search: true
-      widgets: false
-  kavita:
-    enabled: true
-    name: "Manga"
-    default_url: "https://kavita.example.com"
-    surfaces:
-      search: true
-      widgets: false
-
-  papra:
-    enabled: true
-    name: "Papra"
-    default_url: "https://papra.example.com"
-    surfaces:
-      search: true
-      widgets: false
-
-  thingport:
-    enabled: true
-    name: "Thingport"
-    default_url: "https://thingport.example.com"
-    surfaces:
-      search: true
-      widgets: false
-  memos:
-    enabled: true
-    name: "Memos"
-    default_url: "https://memos.example.com"
-    surfaces:
-      search: true
-      widgets: false
-  plane:
-    enabled: true
-    name: "Plane"
-    default_url: "https://plane.example.com"
-    # default_workspace: "my-workspace"       # Pins the workspace slug for every user
-    # cache_ttl: 300                          # Seconds project names are cached per user (default 300)
-    surfaces:
-      search: true
-      widgets: false
-  github:
-    enabled: true
-    name: "GitHub"
-    surfaces:
-      search: true
-      widgets: false
-  gitea:
-    enabled: true
-    name: "Gitea"
-    default_url: "https://gitea.example.com"
-    surfaces:
-      search: true
-      widgets: false
-
-  # Shared: one Invidious server for everyone, no sign-in. Pick one whose
-  # /api/v1/search answers JSON; public servers often turn the API off.
-  invidious:
-    enabled: true
-    default_url: "https://invidious.example.com"
-    # open_url: "https://www.youtube.com"      # optional: open videos there instead of on the Invidious server
-    # region: "GB"                              # optional: two-letter country code; results for that country
-    # language: "en"                            # optional: language for view counts and dates (else the server's default)
 
 # ── Wallpapers ──────────────────────────────────────────────
 wallpapers:

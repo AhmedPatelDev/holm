@@ -151,22 +151,6 @@ export function getTipsConfig() {
 	return getConfig().tips || { enabled: false };
 }
 
-// Integrations store each user's credentials in the database, so with
-// database.enabled: false they are switched off rather than appearing to
-// connect while nothing is saved.
-let warnedIntegrationsWithoutDb = false;
-export function getIntegrationsConfig() {
-	const config = getConfig();
-	if (config.database?.enabled === false) {
-		if (config.integrations && !warnedIntegrationsWithoutDb) {
-			warnedIntegrationsWithoutDb = true;
-			console.warn('[holm] config: integrations need the database; ignoring integrations: because database.enabled is false');
-		}
-		return {};
-	}
-	return config.integrations || {};
-}
-
 // Rendered once per file version: isomorphic-dompurify runs on jsdom, which
 // leaks ~110 KB per sanitize call, and this runs on every layout load.
 let _privacyCache = { key: null, html: null };
@@ -201,7 +185,7 @@ function clientWallpapers(config) {
 // Returns a client-safe subset (no secrets).
 // When authenticated is false, only returns what the login page needs —
 // branding, auth settings, privacy (for T&C), and wallpaper flag.
-// Everything else (apps, integrations, search, etc.) stays server-side.
+// Everything else (apps, search, etc.) stays server-side.
 export async function getClientConfig({ authenticated = true, user = null } = {}) {
 	const config = getConfig();
 	const auth = {
@@ -251,7 +235,6 @@ export async function getClientConfig({ authenticated = true, user = null } = {}
 		onboarding: getOnboardingConfig(user),
 		privacy: { ...privacy, html: await loadPrivacyHtml(privacy) },
 		tips: getTipsConfig(),
-		integrations: { enabled: config.database?.enabled !== false },
 		version: APP_VERSION,
 		changelog: getChangelogConfig(user),
 		// GitHub is only asked for someone update_check lets see the notice.

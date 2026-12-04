@@ -2,7 +2,6 @@
 	import { onMount } from 'svelte';
 	import { browser } from '$app/environment';
 	import Weather from './Weather.svelte';
-	import Upcoming from './Upcoming.svelte';
 	import { DAYS, MONTHS } from '$lib/constants.js';
 	import { fetchWeather, reverseGeocode } from '$lib/weather.js';
 	import { prefs } from '$lib/stores/prefs.js';
@@ -103,7 +102,6 @@
 				</div>
 			{/if}
 		</div>
-		<Upcoming />
 	</div>
 	{#if showSearch && search}
 		<div class="header-center">

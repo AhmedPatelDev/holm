@@ -6,8 +6,8 @@ import { getConfig } from './config.js';
 let db = null;
 let dbPath = null;
 
-// Also decides where the integrations key file lives (secrets.js), so the
-// key stays on whatever volume holds the database.
+// Also decides where the master key file lives (secrets.js), so the key
+// stays on whatever volume holds the database.
 export function resolveDbPath() {
 	return process.env.DATABASE_PATH || getConfig().database?.path || './data/holm.db';
 }
@@ -77,13 +77,14 @@ async function ensureInit() {
 			  );
 
 
-			  CREATE TABLE IF NOT EXISTS user_integrations (
-			    username       TEXT NOT NULL,
-			    integration_id TEXT NOT NULL,
-			    config_blob    TEXT NOT NULL DEFAULT '',
-			    surfaces_json  TEXT NOT NULL DEFAULT '{}',
-			    updated_at     TEXT NOT NULL DEFAULT (datetime('now')),
-			    PRIMARY KEY (username, integration_id)
+			  -- Admin-managed service widgets attached to catalog apps. Configs
+			  -- hold credentials and are encrypted in serviceWidgets/store.js.
+			  CREATE TABLE IF NOT EXISTS app_service_widgets (
+			    app_id       TEXT PRIMARY KEY,
+			    widget_type  TEXT NOT NULL,
+			    config_blob  TEXT NOT NULL DEFAULT '',
+			    fields_json  TEXT NOT NULL DEFAULT '[]',
+			    updated_at   TEXT NOT NULL DEFAULT (datetime('now'))
 			  );
 
 			  -- The last version whose changelog each user closed. Kept out of
@@ -133,6 +134,10 @@ async function ensureInit() {
 			    fetched_at   TEXT NOT NULL DEFAULT (datetime('now'))
 			  );
 			`);
+
+			// The old per-user integrations surface was replaced by admin-owned
+			// service widgets. Drop its table so credentials do not linger.
+			db.run('DROP TABLE IF EXISTS user_integrations');
 
 			saveToDisk();
 			console.log('[holm] SQLite database initialized (sql.js)');
@@ -216,45 +221,45 @@ export async function mergeUserPrefs(username, partial) {
 
 
 
-// ─── Integrations (raw rows; encryption handled in store.js) ───────────────
+// ─── Service widgets (raw rows; encryption handled in store.js) ────────────
 
-export async function getIntegrationRow(username, integrationId) {
+export async function getServiceWidgetRow(appId) {
 	await ensureInit();
 	if (!db) return null;
 	return queryOne(
-		'SELECT username, integration_id, config_blob, surfaces_json, updated_at FROM user_integrations WHERE username = ? AND integration_id = ?',
-		[username, integrationId]
+		'SELECT app_id, widget_type, config_blob, fields_json, updated_at FROM app_service_widgets WHERE app_id = ?',
+		[appId]
 	);
 }
 
-export async function listIntegrationRows(username) {
+export async function listServiceWidgetRows() {
 	await ensureInit();
 	if (!db) return [];
 	return queryAll(
-		'SELECT username, integration_id, config_blob, surfaces_json, updated_at FROM user_integrations WHERE username = ?',
-		[username]
+		'SELECT app_id, widget_type, config_blob, fields_json, updated_at FROM app_service_widgets ORDER BY app_id COLLATE NOCASE'
 	);
 }
 
-export async function upsertIntegrationRow(username, integrationId, configBlob, surfacesJson) {
+export async function upsertServiceWidgetRow(appId, widgetType, configBlob, fieldsJson) {
 	await ensureInit();
 	if (!db) return;
 	db.run(
-		`INSERT INTO user_integrations (username, integration_id, config_blob, surfaces_json, updated_at)
+		`INSERT INTO app_service_widgets (app_id, widget_type, config_blob, fields_json, updated_at)
 		 VALUES (?, ?, ?, ?, datetime('now'))
-		 ON CONFLICT(username, integration_id) DO UPDATE SET
-		   config_blob   = excluded.config_blob,
-		   surfaces_json = excluded.surfaces_json,
-		   updated_at    = datetime('now')`,
-		[username, integrationId, configBlob, surfacesJson]
+		 ON CONFLICT(app_id) DO UPDATE SET
+		   widget_type = excluded.widget_type,
+		   config_blob = excluded.config_blob,
+		   fields_json = excluded.fields_json,
+		   updated_at  = datetime('now')`,
+		[appId, widgetType, configBlob, fieldsJson]
 	);
 	saveToDisk();
 }
 
-export async function deleteIntegrationRow(username, integrationId) {
+export async function deleteServiceWidgetRow(appId) {
 	await ensureInit();
 	if (!db) return false;
-	db.run('DELETE FROM user_integrations WHERE username = ? AND integration_id = ?', [username, integrationId]);
+	db.run('DELETE FROM app_service_widgets WHERE app_id = ?', [appId]);
 	// getRowsModified() counts the last statement only, so this is the DELETE.
 	const changed = db.getRowsModified() > 0;
 	if (changed) saveToDisk();
@@ -287,14 +292,11 @@ export async function setChangelogSeen(username, version) {
 	saveToDisk();
 }
 
-/** Whether this user has saved anything before: prefs or an integration. */
+/** Whether this user has saved prefs before. */
 export async function isKnownUser(username) {
 	await ensureInit();
 	if (!db) return false;
-	return !!(
-		queryOne('SELECT 1 AS x FROM user_prefs WHERE username = ?', [username]) ||
-		queryOne('SELECT 1 AS x FROM user_integrations WHERE username = ?', [username])
-	);
+	return !!queryOne('SELECT 1 AS x FROM user_prefs WHERE username = ?', [username]);
 }
 
 // ─── Bookmarks ──────────────────────────────────────────────────────────────

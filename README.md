@@ -2,7 +2,7 @@
 
 > **This is an unofficial fork of [Holm](https://github.com/man15h/holm), not the original project.**
 >
-> The application source currently tracks upstream. This fork publishes its own container image for personal deployments. For installation, configuration, integrations, releases and support, use the original project.
+> The application source currently tracks upstream. This fork publishes its own container image for personal deployments. For installation, configuration, releases and support, use the original project; service-widget documentation lives in this repository.
 
 ## Fork changes
 
@@ -23,6 +23,7 @@
 - Optional particle background (Constellation, Floating Dust, Starfield) powered by tsParticles, tinted from the active theme and persisted per user. An **Interactive** switch lets particles follow the pointer (grab, bubble or repulse) and react to clicks without blocking the dashboard.
 - A Text size slider in Configure → Appearance (85–130%) scales every rem-based size, persisted per user.
 - Native select menus (bookmark Card size and the search engine) follow the active theme instead of the OS light palette.
+- Admin-managed **service widgets** for 24 upstream apps: attach a widget to any Apps or Services card in Configure → Integrations, set its server-side URL, credentials and visible metrics, test the connection, and edit or remove it later. Credentials are encrypted at rest and never reach the browser; cards poll only the selected metric values. See [docs/integrations.md](docs/integrations.md).
 
 ## Container image
 
@@ -47,7 +48,7 @@ services:
       - CONFIG_PATH=/app/config.yml
       - DATABASE_PATH=/app/data/holm.db
       - NODE_ENV=production
-      # - HOLM_SECRET_KEY=          # openssl rand -hex 32; encrypts integration logins
+      # - HOLM_SECRET_KEY=          # openssl rand -hex 32; encrypts service-widget credentials
       # OIDC secrets:
       # - OIDC_CLIENT_ID=
       # - OIDC_CLIENT_SECRET=
@@ -74,7 +75,7 @@ The minimal config has no sign-in: everyone who can reach the port shares one Gu
 
 - Source, releases and issues: <https://github.com/man15h/holm>
 - Configuration reference: <https://github.com/man15h/holm/blob/main/docs/configuration.md>
-- Integrations: <https://github.com/man15h/holm/blob/main/docs/integrations.md>
+- Service widgets: [docs/integrations.md](docs/integrations.md)
 - Upstream container image: `ghcr.io/man15h/holm:latest`
 
 ## License

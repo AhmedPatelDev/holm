@@ -1,6 +1,6 @@
 import { accessSync, existsSync, mkdirSync, constants } from 'fs';
 import { dirname, join } from 'path';
-import { getConfig, getIntegrationsConfig, getAppsConfig } from '$lib/server/config.js';
+import { getConfig, getAppsConfig } from '$lib/server/config.js';
 import { healthSource } from '$lib/server/health/config.js';
 import { healthFor } from '$lib/server/health/index.js';
 import { startHealthCheckLoop } from '$lib/server/health/checks.js';
@@ -14,11 +14,14 @@ import { clickActionWarnings } from '$lib/apps.js';
 export function init() {
 	const config = getConfig();
 	// The data dir holds the DB and, without HOLM_SECRET_KEY, the key file
-	// that encrypts integration tokens and signs sessions.
+	// that encrypts service-widget credentials and signs sessions.
 	const dbOn = config.database?.enabled !== false;
 	const file = resolveDbPath();
 	const dir = dirname(file);
-	const needsKeyFile = !process.env.HOLM_SECRET_KEY && !existsSync(join(dir, '.integrations-key'));
+	const needsKeyFile =
+		!process.env.HOLM_SECRET_KEY &&
+		!existsSync(join(dir, '.holm-key')) &&
+		!existsSync(join(dir, '.integrations-key'));
 	if (dbOn || needsKeyFile) {
 		try {
 			mkdirSync(dir, { recursive: true });
@@ -34,13 +37,6 @@ export function init() {
 	}
 	getMasterKey();
 
-	// Without default_url, each user picks the server URL, and Holm fetches
-	// it from inside your network.
-	for (const [id, entry] of Object.entries(getIntegrationsConfig())) {
-		if (entry && typeof entry === 'object' && entry.enabled !== false && !entry.default_url) {
-			console.warn(`[holm] config: integrations.${id} has no default_url, so users can point it at any http(s) host Holm can reach`);
-		}
-	}
 	for (const entry of parseFrameAncestors(config.security?.frame_ancestors).invalid) {
 		console.warn(`[holm] config: security.frame_ancestors entry ${JSON.stringify(entry)} is not an origin like https://dash.example.com, so it is ignored`);
 	}

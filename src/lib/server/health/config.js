@@ -13,8 +13,8 @@
 //       health: true              # the source's monitor for this app (URL, then name)
 //     - id: cloud
 //       health: nextcloud         # this monitor
-//     - id: navidrome
-//       health: { url: http://navidrome:4533/ping, every: 5m }   # Holm checks it
+//     - id: photos
+//       health: { url: http://immich:2283/api/server/ping, every: 5m }   # Holm checks it
 
 export const SOURCES = ['kener', 'uptime_kuma', 'gatus', 'cachet', 'http'];
 export const MIN_EVERY = 30_000;

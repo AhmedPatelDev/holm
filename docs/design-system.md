@@ -16,7 +16,7 @@ The 12 utilities you'll use most. Pin this section if nothing else.
 | ----------------------------------- | ----------------------------------------- |
 | Hero / modal / command palette      | `surface-3 rounded-xl bloom-focus`        |
 | Sticky header / dropdown / popover  | `surface-2 rounded-xl`                    |
-| Card / integration tile / inline tip| `surface-1 rounded-lg`                    |
+| Card / settings tile / inline tip| `surface-1 rounded-lg`                    |
 | Pill / chip / status badge          | `surface-0 rounded-pill text-caption`     |
 | Input field                         | `bg-surface-input rounded-md bloom-focus` |
 | Body text                           | `text-body text-content`                  |
@@ -36,7 +36,7 @@ The headline change in v1: every surface in the app picks a **depth level** inst
 | Class       | Level | Use for                                              |
 | ----------- | ----- | ---------------------------------------------------- |
 | `surface-0` | flat  | Recent chips, app tiles, status pills, list rows     |
-| `surface-1` | quiet | Cards, integration cards, inline tips, settings rows |
+| `surface-1` | quiet | Cards, settings cards, inline tips, settings rows |
 | `surface-2` | lift  | Sticky header, dropdowns, popovers, toasts           |
 | `surface-3` | hero  | Hero search palette, modals, command palette         |
 
@@ -76,7 +76,7 @@ Five named steps. **Don't use raw pixel radii** (`rounded-[10px]`).
 | ------------- | ----- | --------------------------------------------- |
 | `rounded-sm`  | 6px   | Tiny chips, kbd hints                         |
 | `rounded-md`  | 10px  | Inputs, buttons, form rows                    |
-| `rounded-lg`  | 14px  | Cards, list items, integration cards          |
+| `rounded-lg`  | 14px  | Cards, list items, settings cards             |
 | `rounded-xl`  | 20px  | Modals, hero search, dropdowns                |
 | `rounded-pill`| ∞     | Recent chips, toggles, status dots |
 
@@ -261,17 +261,6 @@ Copy-paste these for common components.
 </div>
 ```
 
-### Corner stack
-
-Small cards that come and go on their own (a calendar reminder, the music player) live in the bottom-right corner, above the account button on a phone. They share one container, `CornerStack.svelte`, mounted once on the page; each component renders its cards in flow inside it, so a new card pushes the others up instead of covering them. Don't give these cards `position: fixed` or their own offsets. The last child sits nearest the corner, so put what stays longest (the player) last.
-
-```svelte
-<CornerStack>
-  <Reminders />
-  <MiniPlayer />
-</CornerStack>
-```
-
 ### Hero search palette
 
 ```html
@@ -322,8 +311,8 @@ Four rules the browser enforces:
   animate the card, not the wrapper.
 - **A menu inside a glass modal can't be glass.** The modal's blur makes it
   the backdrop root, so the menu's own blur does nothing and its tint shows
-  the rows under it. Give it `bg-surface-modal` (the integration card's ⋯
-  menu does).
+  the rows under it. Give it `bg-surface-modal` (the settings row's ⋯ menu
+  does).
 - **Write only the unprefixed `backdrop-filter`.** The build adds the
   `-webkit-` copy; writing both by hand makes the minifier keep only the
   prefixed one, which Chrome ignores.

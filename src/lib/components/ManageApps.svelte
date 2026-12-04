@@ -3,10 +3,8 @@
 	import { portal } from '$lib/actions/portal.js';
 	import { getContext } from 'svelte';
 	import { prefs } from '$lib/stores/prefs.js';
-	import { buildAppsFromConfig, resolveIcon } from '$lib/apps.js';
-	import IntegrationsPanel from '$lib/components/IntegrationsPanel.svelte';
-	import AppIcon from '$lib/components/AppIcon.svelte';
-	import { integrations as integrationsStore } from '$lib/stores/integrations.js';
+	import { buildAppsFromConfig } from '$lib/apps.js';
+	import ServiceWidgetsPanel from '$lib/components/ServiceWidgetsPanel.svelte';
 	import { getWallpaperThumbUrl } from '$lib/wallpaper.js';
 	import { browser } from '$app/environment';
 	import { confirmDiscardUnsaved } from '$lib/unsaved.js';
@@ -35,8 +33,6 @@
 	// Injected by vite.config.js from package.json's repository.url, so a
 	// fork's version link points at the fork.
 	const REPO_URL = __HOLM_REPO_URL__;
-	// Off when database.enabled is false: credentials would have nowhere to live.
-	const integrationsEnabled = siteConfig?.integrations?.enabled !== false;
 	// The user-facing settings (General, Appearance, Widgets) need the
 	// customization switch. The Config tab is separate: it is for the fixed
 	// "admins" OIDC group and works even when customization is off.
@@ -140,8 +136,8 @@
 		prevOpen = open;
 	});
 
-	// Every close path goes through here so unsaved integration edits
-	// (marked data-unsaved by IntegrationCard) aren't dropped silently.
+	// Every close path goes through here so unsaved panel edits aren't dropped
+	// silently.
 	function requestClose() {
 		if (!confirmDiscardUnsaved()) return;
 		open = false;
@@ -153,7 +149,7 @@
 		configState = state;
 	}
 
-	// Switching tabs unmounts the integrations panel, so it asks too.
+	// Switching tabs unmounts the current panel, so it asks too.
 	function selectTab(id) {
 		if (id !== activeTab && !confirmDiscardUnsaved()) return;
 		if (id !== 'config') configState = null;
@@ -325,42 +321,6 @@
 		prefs.update(p => ({ ...p, enabledWidgets: [...next] }));
 	}
 
-	// Connected integrations that bring widgets (Calendar, Music) get a row
-	// here too, flipping the same switch as their card under Integrations.
-	const integrationWidgets = $derived(
-		integrationsEnabled
-			? $integrationsStore.integrations.filter(
-					(it) => it.userState?.connected && (it.availableSurfaces || []).includes('widgets') && it.widgets?.length > 0
-				)
-			: []
-	);
-	let widgetSaveError = $state('');
-	// Integration id → the value being saved: the row flips at once, like the
-	// card, and ignores clicks until the save lands.
-	let widgetPending = $state({});
-
-	$effect(() => {
-		if (open && activeTab === 'widgets' && integrationsEnabled) integrationsStore.load();
-	});
-
-	async function toggleIntegrationWidgets(it) {
-		if (it.id in widgetPending) return;
-		const widgets = it.userState.surfaces?.widgets !== true;
-		widgetPending = { ...widgetPending, [it.id]: widgets };
-		widgetSaveError = '';
-		try {
-			await integrationsStore.save(it.id, {
-				config: it.userState.config,
-				surfaces: { ...it.userState.surfaces, widgets }
-			});
-		} catch (err) {
-			widgetSaveError = err.message || 'Failed to update widgets';
-		} finally {
-			const { [it.id]: _, ...rest } = widgetPending;
-			widgetPending = rest;
-		}
-	}
-
 	function selectWallpaper(id) {
 		wallpaperId = id;
 		prefs.update(p => ({ ...p, wallpaperId: id }));
@@ -445,14 +405,14 @@
 			? [
 					{ id: 'general', label: 'General', svg: '<path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M1 14h6"/><path d="M9 8h6"/><path d="M17 16h6"/>' },
 					{ id: 'appearance', label: 'Appearance', svg: '<circle cx="12" cy="12" r="3"/><path d="M12 1v2m0 18v-2M4.22 4.22l1.42 1.42m12.72 12.72-1.42-1.42M1 12h2m18 0h-2M4.22 19.78l1.42-1.42M18.36 5.64l-1.42 1.42"/>' },
-					{ id: 'widgets', label: 'Widgets', svg: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/>' },
-					...(integrationsEnabled
-						? [{ id: 'integrations', label: 'Integrations', svg: '<path d="M9 2v6"/><path d="M15 2v6"/><path d="M12 17v5"/><path d="M5 8h14a2 2 0 0 1 2 2v3a5 5 0 0 1-5 5H8a5 5 0 0 1-5-5v-3a2 2 0 0 1 2-2z"/>' }]
-						: [])
+					{ id: 'widgets', label: 'Widgets', svg: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/>' }
 				]
 			: []),
 		...(adminEnabled
-			? [{ id: 'config', label: 'Config', svg: '<path d="M4 7h16M4 12h16M4 17h16"/><circle cx="8" cy="7" r="2" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="2" fill="currentColor" stroke="none"/><circle cx="10" cy="17" r="2" fill="currentColor" stroke="none"/>' }]
+			? [
+					{ id: 'integrations', label: 'Integrations', svg: '<path d="M9 2v6"/><path d="M15 2v6"/><path d="M12 17v5"/><path d="M5 8h14a2 2 0 0 1 2 2v3a5 5 0 0 1-5 5H8a5 5 0 0 1-5-5v-3a2 2 0 0 1 2-2z"/>' },
+					{ id: 'config', label: 'Config', svg: '<path d="M4 7h16M4 12h16M4 17h16"/><circle cx="8" cy="7" r="2" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="2" fill="currentColor" stroke="none"/><circle cx="10" cy="17" r="2" fill="currentColor" stroke="none"/>' }
+				]
 			: [])
 	]);
 	const firstTab = customizationEnabled ? 'appearance' : adminEnabled ? 'config' : 'general';
@@ -1168,47 +1128,11 @@
 						</section>
 					{/if}
 
-					{#if integrationWidgets.length}
-						<section class="settings-section">
-							<div class="settings-section-head">Connected apps</div>
-							{#each integrationWidgets as it (it.id)}
-								{@const on = widgetPending[it.id] ?? it.userState.surfaces?.widgets === true}
-								<div class="setting-row">
-									<div class="setting-copy widget-copy">
-										<span class="widget-icon">
-											<AppIcon icon={resolveIcon(it.icon)} name={it.name} size="w-4 h-4" iconStyle="white" />
-										</span>
-										<div class="min-w-0">
-											<div class="setting-name">{it.name}</div>
-											<div class="setting-hint" title={it.widgets.map((w) => w.label).join(', ')}>{it.widgets.map((w) => w.label).join(', ')}</div>
-										</div>
-									</div>
-									<div class="setting-control">
-										<button
-											class="bg-transparent border-none cursor-pointer p-0"
-											role="switch"
-											aria-checked={on}
-											aria-busy={it.id in widgetPending}
-											aria-label={`${it.name} widgets`}
-											onclick={() => toggleIntegrationWidgets(it)}
-										>
-											<div class="w-9 h-5 rounded-full transition-colors duration-200 relative shrink-0 {on ? 'bg-surface-toggle-on' : 'bg-surface-toggle-off'}">
-												<div class="absolute top-0.5 w-4 h-4 rounded-full bg-surface-toggle-knob shadow transition-transform duration-200 {on ? 'translate-x-4' : 'translate-x-0.5'}"></div>
-											</div>
-										</button>
-									</div>
-								</div>
-							{/each}
-						</section>
-					{/if}
 				</div>
-				{#if widgetSaveError}
-					<div class="px-2 pt-2 text-[0.7rem] text-red-400">{widgetSaveError}</div>
-				{/if}
 
 				{:else if activeTab === 'integrations'}
-				<!-- ═══ INTEGRATIONS TAB ═══ -->
-				<IntegrationsPanel {iconStyle} />
+				<!-- ═══ INTEGRATIONS TAB (admins) ═══ -->
+				<ServiceWidgetsPanel />
 
 				{:else if activeTab === 'config'}
 				<!-- ═══ CONFIG TAB (admins) ═══ -->
