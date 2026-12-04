@@ -106,5 +106,3 @@ export function withQuery(url, params = {}) {
 	}
 	return u.toString();
 }
-
-
