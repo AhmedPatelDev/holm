@@ -122,7 +122,10 @@
 								{:else}
 									<span class="launcher-icon">
 										{#if item.appIcon !== undefined}
-											<AppIcon icon={item.appIcon} name={item.title} size="w-[18px] h-[18px]" wrapSize="w-7 h-7" iconStyle={item.iconStyle || 'colored'} wrap />
+											<!-- Key by result so a reused row cannot keep another result's icon state. -->
+											{#key item.key}
+												<AppIcon icon={item.appIcon} name={item.title} size="w-[18px] h-[18px]" wrapSize="w-7 h-7" iconStyle={item.iconStyle || 'colored'} wrap />
+											{/key}
 										{:else}
 											<span class="launcher-icon-box" style:color={item.color}>
 												<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">{@html item.svg || ''}</svg>

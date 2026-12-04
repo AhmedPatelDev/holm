@@ -967,7 +967,11 @@
 									oncontextmenu={editMode ? undefined : (e) => showContext(app, e)}
 								>
 									<span class="dash-icon" style={iconStyle === 'colored' && size !== 'medium' && app.iconStyle !== 'bare' ? getBrandBgStyle(app.icon) : ''}>
-										<AppIcon icon={app.icon} name={app.name} size={size === 'medium' ? 'w-7 h-7' : 'w-6 h-6'} {iconStyle} />
+										<!-- Moving a card between categories can reuse this slot for another app.
+										     Key the icon so a reused slot can never keep the previous app's icon. -->
+										{#key app.id}
+											<AppIcon icon={app.icon} name={app.name} size={size === 'medium' ? 'w-7 h-7' : 'w-6 h-6'} {iconStyle} />
+										{/key}
 										{#if healthEntry}
 											<span class="health-dot health-{healthEntry.tone}" aria-hidden="true"></span>
 										{/if}
@@ -1096,7 +1100,10 @@
 									}}
 								>
 									<span class="dash-icon" style={iconStyle === 'colored' && size !== 'medium' ? getBrandBgStyle(bookmarkIcon(bookmark)) : ''}>
-										<AppIcon icon={bookmarkIcon(bookmark)} name={bookmark.title} size={size === 'medium' ? 'w-7 h-7' : 'w-6 h-6'} {iconStyle} />
+										<!-- Key the icon so a reused card slot cannot keep another bookmark's icon. -->
+										{#key bookmark.id}
+											<AppIcon icon={bookmarkIcon(bookmark)} name={bookmark.title} size={size === 'medium' ? 'w-7 h-7' : 'w-6 h-6'} {iconStyle} />
+										{/key}
 									</span>
 									<span class="dash-text">
 										<span class="dash-title">{bookmark.title}</span>
