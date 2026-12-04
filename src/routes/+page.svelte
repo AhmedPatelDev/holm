@@ -252,6 +252,7 @@
 				onSettingsOpen={() => (manageAppsOpen = true)}
 				initialBookmarks={data.bookmarks}
 				initialCategories={data.bookmarkCategories}
+				serverPrefs={data.prefs || {}}
 				lat={$prefs.lat}
 				lon={$prefs.lon}
 				placeName={$prefs.locationSource === 'manual' ? $prefs.locationName : ''}

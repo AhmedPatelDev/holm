@@ -46,6 +46,7 @@
 		onSettingsOpen = () => {},
 		initialBookmarks = [],
 		initialCategories = [],
+		serverPrefs = {},
 		lat = null,
 		lon = null,
 		placeName = '',
@@ -54,6 +55,11 @@
 	} = $props();
 
 	const siteConfig = getContext('config');
+
+	// The prefs store is empty during SSR, so use the prefs the server rendered
+	// with. Otherwise the first client render regroups cards and can bind an
+	// existing icon slot to the wrong app during hydration.
+	const viewPrefs = $derived(browser ? $prefs : serverPrefs || {});
 
 	// ── Apps ────────────────────────────────────────────────────────────────
 	// Portal and Services are two views of the same authorized catalog: apps
@@ -68,8 +74,8 @@
 	// same category order and per-app overrides.
 	const appGroups = $derived(
 		groupPortalApps(builtApps.apps, {
-			order: $prefs.portalCategoryOrder || [],
-			overrides: $prefs.portalAppCategories || {}
+			order: viewPrefs.portalCategoryOrder || [],
+			overrides: viewPrefs.portalAppCategories || {}
 		})
 	);
 	const portalGroups = $derived(
