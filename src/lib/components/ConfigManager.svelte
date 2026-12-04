@@ -80,7 +80,7 @@
 	const caddyEnabledAppIds = $derived(
 		new Set(
 			caddyAllRoutes
-				.filter((route) => route.enabled && route.rawConfig?.trim())
+				.filter((route) => route.caddy_enabled && route.caddy_config?.trim())
 				.map((route) => route.appId)
 		)
 	);
@@ -159,8 +159,8 @@
 	function caddyRouteForApp(appId) {
 		const found = appId ? caddyAllRoutes.find((route) => route.appId === appId) : null;
 		return {
-			enabled: found?.enabled === true,
-			rawConfig: found?.rawConfig || ''
+			caddy_enabled: found?.caddy_enabled === true,
+			caddy_config: found?.caddy_config || ''
 		};
 	}
 
@@ -349,8 +349,8 @@
 			originalIcon: null,
 			initialForm: snapshot(form),
 			form,
-			caddyRoute: { enabled: false, rawConfig: '' },
-			initialCaddyRoute: { enabled: false, rawConfig: '' },
+			caddyRoute: { caddy_enabled: false, caddy_config: '' },
+			initialCaddyRoute: { caddy_enabled: false, caddy_config: '' },
 			caddyErrors: [],
 			caddyWarnings: [],
 			optionalOpen: false
@@ -368,7 +368,7 @@
 		if (!editor) return;
 		if (!confirm('Discard the changes to this entry?')) return;
 		editor.form = snapshot(editor.initialForm);
-		editor.caddyRoute = snapshot(editor.initialCaddyRoute || { enabled: false, rawConfig: '' });
+		editor.caddyRoute = snapshot(editor.initialCaddyRoute || { caddy_enabled: false, caddy_config: '' });
 		editor.caddyErrors = [];
 		editor.caddyWarnings = [];
 		editor.idTouched = true;
@@ -439,17 +439,18 @@
 			return false;
 		}
 
-		// When Caddy integration is active, always re-read Caddyfile.base from disk,
-		// recompile strictly from existing enabled app blocks, validate via /adapt,
-		// write, and live-reload via /load (including when toggled off or cleared).
+		// When Caddy integration is active, extract Base directly from the single
+		// Caddyfile on disk, recompile strictly from existing enabled app blocks in
+		// holm.db, validate via /adapt, write, and live-reload via /load.
 		let caddyReloaded = false;
 		let caddyWarnings = [];
-		const currentRoute = editor.caddyRoute || { enabled: false, rawConfig: '' };
+		const currentRoute = editor.caddyRoute || { caddy_enabled: false, caddy_config: '' };
 		const hadRoute = Boolean(
-			editor.initialCaddyRoute?.enabled || editor.initialCaddyRoute?.rawConfig?.trim()
+			editor.initialCaddyRoute?.caddy_enabled || editor.initialCaddyRoute?.caddy_config?.trim()
 		);
 		const shouldSyncCaddy =
-			caddyEnabled && (routeChanged || (idRenamed && (hadRoute || currentRoute.enabled || currentRoute.rawConfig?.trim())));
+			caddyEnabled &&
+			(routeChanged || (idRenamed && (hadRoute || currentRoute.caddy_enabled || currentRoute.caddy_config?.trim())));
 
 		if (shouldSyncCaddy) {
 			editor.caddyErrors = [];
@@ -460,8 +461,8 @@
 					method: 'PUT',
 					headers: { 'content-type': 'application/json' },
 					body: JSON.stringify({
-						enabled: currentRoute.enabled === true,
-						rawConfig: currentRoute.rawConfig || '',
+						caddy_enabled: currentRoute.caddy_enabled === true,
+						caddy_config: currentRoute.caddy_config || '',
 						previousAppId: idRenamed ? editor.originalAppId : null
 					})
 				});

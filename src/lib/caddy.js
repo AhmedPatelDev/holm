@@ -1,43 +1,60 @@
 // Pure Caddyfile compiler and Admin API error/warning parser.
-// Shared between the browser (compiled preview, error display) and the server
-// (Caddyfile.base + enabled raw app blocks compilation and /adapt error parsing).
+// A single Caddyfile on disk holds the user's Base section above
+// MANAGED_ROUTES_SEPARATOR; everything from the marker downward is
+// regenerated from scratch from enabled App/Service blocks in SQLite.
 
-export const MANAGED_ROUTES_SEPARATOR = '# --- MANAGED APP ROUTES ---';
+export const MANAGED_ROUTES_SEPARATOR =
+	'# --- MANAGED APP ROUTES (DO NOT EDIT BELOW THIS LINE) ---';
+const LEGACY_MANAGED_ROUTES_SEPARATOR = '# --- MANAGED APP ROUTES ---';
 export const DEFAULT_CADDY_ADMIN_URL = 'http://127.0.0.1:2019';
 export const DEFAULT_CADDYFILE_PATH = '/etc/caddy/Caddyfile';
 
-/** Remove `# --- MANAGED APP ROUTES ---` and everything after it from a Caddyfile. */
+function isManagedSeparatorLine(line) {
+	const trimmed = line.trim();
+	return trimmed === MANAGED_ROUTES_SEPARATOR || trimmed === LEGACY_MANAGED_ROUTES_SEPARATOR;
+}
+
+/**
+ * Extract the Base section of a Caddyfile — everything above the managed
+ * routes marker comment (tolerating the older marker format as well).
+ */
 export function stripManagedRoutesSection(raw) {
 	if (typeof raw !== 'string') return '';
 	const lines = raw.replace(/\r\n/g, '\n').split('\n');
-	const index = lines.findIndex((line) => line.trim() === MANAGED_ROUTES_SEPARATOR);
+	const index = lines.findIndex(isManagedSeparatorLine);
 	if (index === -1) return raw.replace(/\r\n/g, '\n');
 	return lines.slice(0, index).join('\n').trimEnd();
 }
 
-/** Normalize one app/service raw Caddy route record. */
+/** Normalize one app/service Caddy route record (`caddy_enabled`, `caddy_config`). */
 export function normalizeAppCaddyRoute(route, appId = '') {
 	const resolvedAppId =
 		typeof route?.appId === 'string' && route.appId.trim()
 			? route.appId.trim()
 			: String(appId || '').trim();
+	const rawEnabled =
+		route?.caddy_enabled !== undefined ? route.caddy_enabled : route?.enabled;
 	const rawConfig =
-		typeof route?.rawConfig === 'string' ? route.rawConfig.replace(/\r\n/g, '\n') : '';
+		typeof route?.caddy_config === 'string'
+			? route.caddy_config
+			: typeof route?.rawConfig === 'string'
+				? route.rawConfig
+				: '';
 	return {
 		appId: resolvedAppId,
-		enabled: route?.enabled === true || route?.enabled === 1,
-		rawConfig
+		caddy_enabled: rawEnabled === true || rawEnabled === 1,
+		caddy_config: rawConfig.replace(/\r\n/g, '\n')
 	};
 }
 
 /**
- * Compile the full Caddyfile strictly from scratch:
- *   1. The current Base Caddyfile (from Caddyfile.base on disk)
- *   2. Only enabled, non-empty raw blocks of currently existing apps/services,
- *      ordered deterministically by `appOrder` (then alphabetically by appId).
+ * Compile the final Caddyfile strictly from scratch:
+ *   1. The Base section (everything above the managed marker)
+ *   2. Only enabled, non-empty `caddy_config` blocks of currently existing
+ *      Apps and Services, ordered deterministically by `appOrder` then `appId`.
  *
- * When zero enabled routes exist, returns only the Base Caddyfile with no
- * managed-routes separator so disabled/removed routes leave zero ghosts.
+ * When zero enabled routes exist, emits only the Base section with no marker
+ * and no stale managed blocks.
  */
 export function compileCaddyfile(baseCaddyfile = '', routes = [], { appOrder = null } = {}) {
 	const cleanBase = stripManagedRoutesSection(baseCaddyfile).trimEnd();
@@ -47,7 +64,7 @@ export function compileCaddyfile(baseCaddyfile = '', routes = [], { appOrder = n
 
 	const activeRoutes = (Array.isArray(routes) ? routes : [])
 		.map((route) => normalizeAppCaddyRoute(route))
-		.filter((route) => route.enabled && route.rawConfig.trim().length > 0)
+		.filter((route) => route.caddy_enabled && route.caddy_config.trim().length > 0)
 		.sort((a, b) => {
 			if (orderIndex) {
 				const ai = orderIndex.has(a.appId) ? orderIndex.get(a.appId) : Number.MAX_SAFE_INTEGER;
@@ -57,7 +74,7 @@ export function compileCaddyfile(baseCaddyfile = '', routes = [], { appOrder = n
 			return a.appId.localeCompare(b.appId);
 		});
 
-	const blocks = activeRoutes.map((route) => route.rawConfig.trim());
+	const blocks = activeRoutes.map((route) => route.caddy_config.trim());
 
 	const sections = [];
 	if (cleanBase) sections.push(cleanBase);

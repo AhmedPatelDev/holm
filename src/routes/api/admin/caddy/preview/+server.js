@@ -4,7 +4,7 @@ import { getSessionUser } from '$lib/server/session.js';
 import { getAppsConfig } from '$lib/server/config.js';
 import { getCaddySettings, isDatabaseEnabled, listCaddyRoutes } from '$lib/server/db.js';
 import { compileCaddyfile } from '$lib/caddy.js';
-import { readOrSeedBaseCaddyfile } from '$lib/server/caddy/service.js';
+import { readBaseFromCaddyfile } from '$lib/server/caddy/service.js';
 
 function gate({ cookies, url }) {
 	const user = getSessionUser(cookies, url);
@@ -31,7 +31,7 @@ export async function POST(event) {
 	if (typeof body?.baseCaddyfile === 'string') {
 		baseCaddyfile = body.baseCaddyfile;
 	} else {
-		const loaded = readOrSeedBaseCaddyfile(saved?.caddyfilePath);
+		const loaded = readBaseFromCaddyfile(saved?.caddyfilePath);
 		baseCaddyfile = loaded.ok ? loaded.content : '';
 	}
 

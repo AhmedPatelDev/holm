@@ -5,8 +5,7 @@ import { healthSource } from '$lib/server/health/config.js';
 import { healthFor } from '$lib/server/health/index.js';
 import { startHealthCheckLoop } from '$lib/server/health/checks.js';
 import { getMasterKey } from '$lib/server/secrets.js';
-import { getCaddySettings, isDatabaseEnabled, resolveDbPath } from '$lib/server/db.js';
-import { readOrSeedBaseCaddyfile } from '$lib/server/caddy/service.js';
+import { resolveDbPath } from '$lib/server/db.js';
 import { parseFrameAncestors, allowFraming } from '$lib/server/framing.js';
 import { clickActionWarnings } from '$lib/apps.js';
 
@@ -49,15 +48,6 @@ export function init() {
 	healthFor(getAppsConfig(), healthSource(config));
 	// Admin-only per-app health_check targets poll in the background.
 	startHealthCheckLoop();
-	// Auto-seed Caddyfile.base from an existing Caddyfile on initial startup if needed.
-	if (dbOn) {
-		isDatabaseEnabled()
-			.then((ready) => (ready ? getCaddySettings() : null))
-			.then((settings) => {
-				if (settings?.caddyfilePath) readOrSeedBaseCaddyfile(settings.caddyfilePath);
-			})
-			.catch(() => {});
-	}
 }
 
 // Response headers for every request. The Content-Security-Policy itself is

@@ -1,8 +1,10 @@
-// Server-side disk-backed Caddyfile management and reload pipeline:
-//   1. Single source of truth for Base config: <caddyfile_dir>/Caddyfile.base on disk
-//   2. Compile strictly from scratch: Caddyfile.base + existing enabled raw app blocks
-//   3. Validate via POST /adapt (Content-Type: text/caddyfile) before touching disk or live Caddy
-//   4. Write Caddyfile.base (when updated), write .bak backup, write compiled Caddyfile
+// Server-side single-Caddyfile management and reload pipeline:
+//   1. Extract Base section directly from the single Caddyfile on disk
+//      (everything above `# --- MANAGED APP ROUTES (DO NOT EDIT BELOW THIS LINE) ---`).
+//   2. Compile strictly from scratch: Base section + enabled App/Service raw blocks
+//      (or Base section alone when zero apps have active routes).
+//   3. Validate via POST /adapt (Content-Type: text/caddyfile) before writing.
+//   4. Write a .bak backup and overwrite the single Caddyfile on disk.
 //   5. Live reload via POST /load (Content-Type: text/caddyfile, Cache-Control: must-revalidate)
 //      with automatic disk rollback if /load fails.
 
@@ -50,11 +52,6 @@ function canWritePath(targetPath) {
 	}
 }
 
-export function resolveBaseCaddyfilePath(caddyfilePath = DEFAULT_CADDYFILE_PATH) {
-	const resolved = resolve(String(caddyfilePath || DEFAULT_CADDYFILE_PATH).trim());
-	return join(dirname(resolved), 'Caddyfile.base');
-}
-
 export function resolveFallbackBackupPath(dbPath = process.env.DATABASE_PATH || './data/holm.db') {
 	return join(dirname(resolve(dbPath)), 'Caddyfile.bak');
 }
@@ -73,12 +70,10 @@ function statFile(filePath) {
 	}
 }
 
-/** Report disk status for both the compiled Caddyfile and its sibling Caddyfile.base. */
+/** Report existence, writability, and backup metadata for the single Caddyfile on disk. */
 export function inspectCaddyfilePath(caddyfilePath = DEFAULT_CADDYFILE_PATH) {
 	const resolved = resolve(String(caddyfilePath || DEFAULT_CADDYFILE_PATH).trim());
-	const basePath = resolveBaseCaddyfilePath(resolved);
 	const exists = existsSync(resolved);
-	const baseExists = existsSync(basePath);
 	const siblingBackup = statFile(`${resolved}.bak`);
 	const fallbackBackup = statFile(resolveFallbackBackupPath());
 	const backup = siblingBackup.exists
@@ -91,9 +86,6 @@ export function inspectCaddyfilePath(caddyfilePath = DEFAULT_CADDYFILE_PATH) {
 		path: resolved,
 		exists,
 		writable: canWritePath(resolved),
-		basePath,
-		baseExists,
-		baseWritable: canWritePath(basePath),
 		backup
 	};
 }
@@ -104,96 +96,40 @@ function normalizeBaseText(content) {
 }
 
 /**
- * Read `<caddyfile_dir>/Caddyfile.base` directly from disk.
- * If `Caddyfile.base` does not exist yet on initial setup, automatically seed
- * it from the existing compiled Caddyfile (stripping any managed-routes section
- * so app blocks are never duplicated into Base).
+ * Read the single configured Caddyfile from disk and extract its Base section
+ * (everything above `# --- MANAGED APP ROUTES (DO NOT EDIT BELOW THIS LINE) ---`).
  */
-export function readOrSeedBaseCaddyfile(caddyfilePath = DEFAULT_CADDYFILE_PATH) {
+export function readBaseFromCaddyfile(caddyfilePath = DEFAULT_CADDYFILE_PATH) {
 	const targetPath = resolve(String(caddyfilePath || DEFAULT_CADDYFILE_PATH).trim());
-	const basePath = resolveBaseCaddyfilePath(targetPath);
 
-	if (existsSync(basePath)) {
-		try {
-			const content = readFileSync(basePath, 'utf8').replace(/\r\n/g, '\n');
-			return {
-				ok: true,
-				content,
-				basePath,
-				seeded: false,
-				exists: true,
-				writable: canWritePath(basePath)
-			};
-		} catch (err) {
-			return {
-				ok: false,
-				status: err?.code === 'EACCES' ? 403 : 500,
-				basePath,
-				content: '',
-				seeded: false,
-				error: `Could not read Base Caddyfile at ${basePath} (${err?.code || err?.message || 'read failed'}).`
-			};
-		}
-	}
-
-	if (existsSync(targetPath)) {
-		let stripped = '';
-		try {
-			stripped = normalizeBaseText(readFileSync(targetPath, 'utf8'));
-		} catch (err) {
-			return {
-				ok: false,
-				status: err?.code === 'EACCES' ? 403 : 500,
-				basePath,
-				content: '',
-				seeded: false,
-				error: `Could not read existing Caddyfile at ${targetPath} to seed ${basePath} (${err?.code || err?.message || 'read failed'}).`
-			};
-		}
-
-		let seedWriteError = null;
-		try {
-			mkdirSync(dirname(basePath), { recursive: true });
-			writeFileSync(basePath, stripped, 'utf8');
-		} catch (err) {
-			seedWriteError = `Could not write initial ${basePath} (${err?.code || err?.message || 'write failed'}). Ensure the directory ${dirname(basePath)} is mounted writable.`;
-		}
-
+	if (!existsSync(targetPath)) {
 		return {
 			ok: true,
-			content: stripped,
-			basePath,
-			seeded: true,
-			seedWriteError,
-			exists: existsSync(basePath),
-			writable: canWritePath(basePath)
+			path: targetPath,
+			content: '',
+			exists: false,
+			writable: canWritePath(targetPath)
 		};
 	}
 
-	return {
-		ok: true,
-		content: '',
-		basePath,
-		seeded: false,
-		exists: false,
-		writable: canWritePath(basePath)
-	};
-}
-
-/** Write `<caddyfile_dir>/Caddyfile.base` directly to disk without reloading Caddy. */
-export function writeBaseCaddyfileToDisk(caddyfilePath = DEFAULT_CADDYFILE_PATH, baseContent = '') {
-	const basePath = resolveBaseCaddyfilePath(caddyfilePath);
-	const normalized = normalizeBaseText(baseContent);
 	try {
-		mkdirSync(dirname(basePath), { recursive: true });
-		writeFileSync(basePath, normalized, 'utf8');
-		return { ok: true, basePath, content: normalized };
+		const raw = readFileSync(targetPath, 'utf8');
+		const content = normalizeBaseText(raw);
+		return {
+			ok: true,
+			path: targetPath,
+			content,
+			exists: true,
+			writable: canWritePath(targetPath)
+		};
 	} catch (err) {
 		return {
 			ok: false,
-			status: err?.code === 'EACCES' || err?.code === 'EROFS' ? 403 : 500,
-			basePath,
-			error: `Could not write Base Caddyfile at ${basePath} (${err?.code || err?.message || 'write failed'}). Ensure ${dirname(basePath)} is mounted writable.`
+			status: err?.code === 'EACCES' ? 403 : 500,
+			path: targetPath,
+			content: '',
+			exists: true,
+			error: `Could not read Caddyfile at ${targetPath} (${err?.code || err?.message || 'read failed'}).`
 		};
 	}
 }
@@ -212,11 +148,11 @@ function writeBackupFile(targetPath, previousContent) {
 }
 
 /**
- * Full server-side Compile → Validate (/adapt) → Backup (.bak) → Write → Reload (/load) pipeline.
+ * Full server-side Extract Base → Compile → Validate (/adapt) → Backup (.bak) →
+ * Write single Caddyfile → Reload (/load) pipeline.
  *
- * When `baseCaddyfile` is omitted, reads `<dir>/Caddyfile.base` fresh from disk.
- * When `writeBase` is true, persists `baseCaddyfile` to `<dir>/Caddyfile.base`
- * after `/adapt` validation succeeds (and rolls it back if `/load` fails).
+ * When `baseCaddyfile` is omitted, reads the Base section fresh from the live
+ * `Caddyfile` on disk (everything above the managed routes marker).
  */
 export async function compileAndDeployCaddyfile({
 	baseCaddyfile = undefined,
@@ -224,23 +160,21 @@ export async function compileAndDeployCaddyfile({
 	adminUrl,
 	caddyfilePath = DEFAULT_CADDYFILE_PATH,
 	appOrder = null,
-	writeBase = false,
 	client = defaultClient
 }) {
 	return withCaddyLock(async () => {
 		const targetPath = resolve(String(caddyfilePath || DEFAULT_CADDYFILE_PATH).trim());
-		const basePath = resolveBaseCaddyfilePath(targetPath);
 
 		let baseText;
 		if (typeof baseCaddyfile === 'string') {
 			baseText = normalizeBaseText(baseCaddyfile);
 		} else {
-			const loaded = readOrSeedBaseCaddyfile(targetPath);
+			const loaded = readBaseFromCaddyfile(targetPath);
 			if (!loaded.ok) {
 				return {
 					ok: false,
 					status: loaded.status || 500,
-					stage: 'read-base',
+					stage: 'read',
 					error: loaded.error,
 					errors: [{ message: loaded.error }],
 					warnings: []
@@ -251,7 +185,7 @@ export async function compileAndDeployCaddyfile({
 
 		const compiled = compileCaddyfile(baseText, routes, { appOrder });
 
-		// Step 1: Validate via POST /adapt before touching disk or live Caddy.
+		// Step 1: Validate via POST /adapt before touching the live Caddyfile on disk.
 		let adaptWarnings = [];
 		try {
 			const adaptResult = await client.adapt(compiled, adminUrl);
@@ -271,19 +205,12 @@ export async function compileAndDeployCaddyfile({
 			};
 		}
 
-		// Step 2: Persist Caddyfile.base (if requested), write .bak backup, and write compiled Caddyfile.
+		// Step 2: Backup previous valid Caddyfile (.bak) and write the new single Caddyfile.
 		const targetExisted = existsSync(targetPath);
-		const baseExisted = existsSync(basePath);
 		let previousTarget = null;
-		let previousBase = null;
 		let backupPath = null;
 
 		try {
-			if (writeBase) {
-				if (baseExisted) previousBase = readFileSync(basePath, 'utf8');
-				mkdirSync(dirname(basePath), { recursive: true });
-				writeFileSync(basePath, baseText, 'utf8');
-			}
 			if (targetExisted) {
 				previousTarget = readFileSync(targetPath, 'utf8');
 				backupPath = writeBackupFile(targetPath, previousTarget);
@@ -292,15 +219,6 @@ export async function compileAndDeployCaddyfile({
 			}
 			writeFileSync(targetPath, compiled, 'utf8');
 		} catch (err) {
-			// Restore Caddyfile.base if writing the compiled target failed afterwards.
-			if (writeBase) {
-				try {
-					if (baseExisted && previousBase !== null) writeFileSync(basePath, previousBase, 'utf8');
-					else if (!baseExisted && existsSync(basePath)) unlinkSync(basePath);
-				} catch {
-					/* best-effort rollback */
-				}
-			}
 			const writeMsg = `Could not write Caddyfile at ${targetPath} (${err?.code || err?.message || 'write failed'}).`;
 			return {
 				ok: false,
@@ -323,13 +241,6 @@ export async function compileAndDeployCaddyfile({
 					writeFileSync(targetPath, previousTarget, 'utf8');
 				} else if (!targetExisted && existsSync(targetPath)) {
 					unlinkSync(targetPath);
-				}
-				if (writeBase) {
-					if (baseExisted && previousBase !== null) {
-						writeFileSync(basePath, previousBase, 'utf8');
-					} else if (!baseExisted && existsSync(basePath)) {
-						unlinkSync(basePath);
-					}
 				}
 				rolledBack = true;
 			} catch {
@@ -358,7 +269,6 @@ export async function compileAndDeployCaddyfile({
 			ok: true,
 			compiled,
 			baseCaddyfile: baseText,
-			basePath,
 			backupPath,
 			warnings: adaptWarnings,
 			file: inspectCaddyfilePath(targetPath)

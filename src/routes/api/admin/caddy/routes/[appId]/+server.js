@@ -41,13 +41,19 @@ export async function PUT(event) {
 	const incoming = normalizeAppCaddyRoute(
 		{
 			appId,
-			enabled: body?.enabled === true,
-			rawConfig: typeof body?.rawConfig === 'string' ? body.rawConfig : ''
+			caddy_enabled:
+				body?.caddy_enabled !== undefined ? body.caddy_enabled === true : body?.enabled === true,
+			caddy_config:
+				typeof body?.caddy_config === 'string'
+					? body.caddy_config
+					: typeof body?.rawConfig === 'string'
+						? body.rawConfig
+						: ''
 		},
 		appId
 	);
 
-	if (incoming.rawConfig.length > 128 * 1024) {
+	if (incoming.caddy_config.length > 128 * 1024) {
 		return json({ error: 'Caddy route block is too large (max 128 KB).' }, { status: 413 });
 	}
 
@@ -59,7 +65,6 @@ export async function PUT(event) {
 	const settings = await getCaddySettings();
 	const configuredAppIds = getAppsConfig().filter((app) => app?.id).map((app) => app.id);
 	const validIds = new Set(configuredAppIds);
-	// Include the app being saved (it may be a newly added draft entry not yet written to config.yml).
 	validIds.add(appId);
 	if (previousAppId && previousAppId !== appId) validIds.delete(previousAppId);
 
@@ -73,15 +78,15 @@ export async function PUT(event) {
 			validIds.has(route.appId)
 	);
 	const nextRoutes =
-		incoming.enabled && incoming.rawConfig.trim()
+		incoming.caddy_enabled && incoming.caddy_config.trim()
 			? [...otherRoutes, incoming]
 			: otherRoutes;
 
 	let deployed = null;
 	if (settings.enabled) {
-		// Re-reads Caddyfile.base fresh from disk, compiles strictly from existing
-		// enabled app blocks, validates via /adapt, backs up + writes Caddyfile,
-		// and reloads via /load (even when 0 enabled app routes remain).
+		// Extracts Base directly from the single Caddyfile on disk, compiles strictly
+		// from existing enabled app blocks, validates via /adapt, writes Caddyfile,
+		// and reloads via /load (purging disabled/cleared routes immediately).
 		deployed = await compileAndDeployCaddyfile({
 			routes: nextRoutes,
 			adminUrl: settings.adminUrl,
@@ -146,8 +151,6 @@ export async function DELETE(event) {
 
 	let deployed = null;
 	if (settings.enabled) {
-		// Always re-read Caddyfile.base from disk and reload Caddy so deleting an app
-		// never leaves a ghost route in memory or on disk.
 		deployed = await compileAndDeployCaddyfile({
 			routes: remaining,
 			adminUrl: settings.adminUrl,

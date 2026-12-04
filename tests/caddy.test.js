@@ -1,5 +1,6 @@
-// Unit tests for disk-backed Caddyfile.base management, raw per-app block
-// compilation, zero-ghost-route reloads, error parsing, and Admin API client.
+// Unit tests for single-Caddyfile Base extraction, per-app raw block compilation
+// (`caddy_enabled` / `caddy_config`), zero-ghost-route reloads, error parsing,
+// and Caddy Admin API client.
 // Run: npm test
 
 import { test } from 'node:test';
@@ -23,8 +24,7 @@ import {
 } from '../src/lib/server/caddy/client.js';
 import {
 	compileAndDeployCaddyfile,
-	readOrSeedBaseCaddyfile,
-	resolveBaseCaddyfilePath
+	readBaseFromCaddyfile
 } from '../src/lib/server/caddy/service.js';
 
 const SAMPLE_BASE = `{
@@ -40,27 +40,27 @@ manual.example.com {
 }
 `;
 
-test('compileCaddyfile deterministically orders enabled raw blocks and omits disabled/empty ones', () => {
+test('compileCaddyfile deterministically orders enabled caddy_config blocks and omits disabled/empty ones', () => {
 	const routes = [
 		{
 			appId: 'sonarr',
-			enabled: true,
-			rawConfig: 'sonarr.example.com {\n\timport protected_proxy 10.0.0.25:8989\n}'
+			caddy_enabled: true,
+			caddy_config: 'sonarr.example.com {\n\timport protected_proxy 10.0.0.25:8989\n}'
 		},
 		{
 			appId: 'radarr',
-			enabled: false,
-			rawConfig: 'radarr.example.com {\n\timport protected_proxy 10.0.0.25:7878\n}'
+			caddy_enabled: false,
+			caddy_config: 'radarr.example.com {\n\timport protected_proxy 10.0.0.25:7878\n}'
 		},
 		{
 			appId: 'jellyfin',
-			enabled: true,
-			rawConfig: 'jellyfin.example.com {\n\timport protected_proxy 10.0.0.4:30013\n}'
+			caddy_enabled: true,
+			caddy_config: 'jellyfin.example.com {\n\timport protected_proxy 10.0.0.4:30013\n}'
 		},
 		{
 			appId: 'empty',
-			enabled: true,
-			rawConfig: '   \n\t  '
+			caddy_enabled: true,
+			caddy_config: '   \n\t  '
 		}
 	];
 
@@ -69,48 +69,45 @@ test('compileCaddyfile deterministically orders enabled raw blocks and omits dis
 	assert.ok(compiled.includes('jellyfin.example.com'));
 	assert.ok(compiled.includes('sonarr.example.com'));
 	assert.ok(!compiled.includes('radarr.example.com'));
-	// jellyfin appears before sonarr following appOrder
 	assert.ok(compiled.indexOf('jellyfin.example.com') < compiled.indexOf('sonarr.example.com'));
 
-	// Re-compiling from already-compiled text strips the old managed section cleanly.
+	// Extracting the Base section strips everything from the managed marker downward.
 	assert.equal(stripManagedRoutesSection(compiled), SAMPLE_BASE.trimEnd());
 });
 
-test('compileCaddyfile with zero enabled routes emits only Base Caddyfile (zero ghost routes)', () => {
+test('compileCaddyfile with zero enabled routes emits only the Base section (zero ghost routes)', () => {
 	const compiled = compileCaddyfile(SAMPLE_BASE, [
-		{ appId: 'sonarr', enabled: false, rawConfig: 'sonarr.example.com {\n\trespond "gone"\n}' }
+		{ appId: 'sonarr', caddy_enabled: false, caddy_config: 'sonarr.example.com {\n\trespond "gone"\n}' }
 	]);
 	assert.equal(compiled, `${SAMPLE_BASE.trimEnd()}\n`);
 	assert.ok(!compiled.includes(MANAGED_ROUTES_SEPARATOR));
 	assert.ok(!compiled.includes('sonarr.example.com'));
 });
 
-test('readOrSeedBaseCaddyfile auto-seeds Caddyfile.base stripping managed routes and reads external SSH edits directly', () => {
-	const dir = mkdtempSync(join(tmpdir(), 'holm-caddy-base-'));
+test('readBaseFromCaddyfile extracts Base directly from the single Caddyfile without creating Caddyfile.base', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'holm-caddy-single-'));
 	const caddyfilePath = join(dir, 'Caddyfile');
-	const basePath = resolveBaseCaddyfilePath(caddyfilePath);
-	assert.equal(basePath, join(dir, 'Caddyfile.base'));
-
-	const preExistingCompiled = `${SAMPLE_BASE.trimEnd()}\n\n${MANAGED_ROUTES_SEPARATOR}\n\nold.example.com {\n\trespond "stale"\n}\n`;
-	writeFileSync(caddyfilePath, preExistingCompiled, 'utf8');
+	const fullDiskFile = `${SAMPLE_BASE.trimEnd()}\n\n${MANAGED_ROUTES_SEPARATOR}\n\nold.example.com {\n\trespond "managed"\n}\n`;
+	writeFileSync(caddyfilePath, fullDiskFile, 'utf8');
 
 	try {
-		// 1. Initial read seeds Caddyfile.base automatically without the managed routes section.
-		const seeded = readOrSeedBaseCaddyfile(caddyfilePath);
-		assert.equal(seeded.ok, true);
-		assert.equal(seeded.seeded, true);
-		assert.equal(existsSync(basePath), true);
-		assert.equal(seeded.content, `${SAMPLE_BASE.trimEnd()}\n`);
-		assert.ok(!seeded.content.includes('old.example.com'));
-		assert.equal(readFileSync(basePath, 'utf8'), seeded.content);
+		const loaded = readBaseFromCaddyfile(caddyfilePath);
+		assert.equal(loaded.ok, true);
+		assert.equal(loaded.exists, true);
+		assert.equal(loaded.content, `${SAMPLE_BASE.trimEnd()}\n`);
+		assert.ok(!loaded.content.includes('old.example.com'));
+		assert.equal(existsSync(join(dir, 'Caddyfile.base')), false);
 
-		// 2. External SSH edit to Caddyfile.base is picked up immediately on next read.
-		const sshEdited = `${SAMPLE_BASE.trimEnd()}\n\nssh-added.example.com {\n\trespond "from-ssh"\n}\n`;
-		writeFileSync(basePath, sshEdited, 'utf8');
-		const reloaded = readOrSeedBaseCaddyfile(caddyfilePath);
-		assert.equal(reloaded.ok, true);
-		assert.equal(reloaded.seeded, false);
-		assert.equal(reloaded.content, sshEdited);
+		// Legacy marker is also cleanly stripped.
+		writeFileSync(
+			caddyfilePath,
+			`${SAMPLE_BASE.trimEnd()}\n\n# --- MANAGED APP ROUTES ---\n\nlegacy.example.com {\n\trespond "old"\n}\n`,
+			'utf8'
+		);
+		const loadedLegacy = readBaseFromCaddyfile(caddyfilePath);
+		assert.equal(loadedLegacy.ok, true);
+		assert.equal(loadedLegacy.content, `${SAMPLE_BASE.trimEnd()}\n`);
+		assert.ok(!loadedLegacy.content.includes('legacy.example.com'));
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -248,20 +245,16 @@ test('Admin API client sends proper headers to /config/, /adapt, and /load', asy
 	}
 });
 
-test('compileAndDeployCaddyfile reads Caddyfile.base from disk, writes .bak, rolls back on /load failure, and removes last route cleanly', async () => {
+test('compileAndDeployCaddyfile preserves Base in single Caddyfile, aborts on /adapt error, rolls back on /load error, and purges last route cleanly', async () => {
 	const dir = mkdtempSync(join(tmpdir(), 'holm-caddy-'));
 	const caddyfilePath = join(dir, 'Caddyfile');
-	const basePath = resolveBaseCaddyfilePath(caddyfilePath);
-	const initialContent = '# original\nexample.com {\n\trespond "old"\n}\n';
-	writeFileSync(caddyfilePath, initialContent, 'utf8');
-	writeFileSync(basePath, SAMPLE_BASE, 'utf8');
+	writeFileSync(caddyfilePath, SAMPLE_BASE, 'utf8');
 
 	try {
-		// 1. /adapt failure aborts without touching disk (neither Caddyfile nor Caddyfile.base) or calling /load.
+		// 1. /adapt failure aborts without touching disk or calling /load.
 		let loadCalled = false;
 		const failedAdapt = await compileAndDeployCaddyfile({
 			baseCaddyfile: 'broken {\n',
-			writeBase: true,
 			routes: [],
 			adminUrl: 'http://127.0.0.1:2019',
 			caddyfilePath,
@@ -280,14 +273,12 @@ test('compileAndDeployCaddyfile reads Caddyfile.base from disk, writes .bak, rol
 		assert.equal(failedAdapt.ok, false);
 		assert.equal(failedAdapt.stage, 'adapt');
 		assert.equal(loadCalled, false);
-		assert.equal(readFileSync(caddyfilePath, 'utf8'), initialContent);
-		assert.equal(readFileSync(basePath, 'utf8'), SAMPLE_BASE);
-		assert.equal(existsSync(`${caddyfilePath}.bak`), false);
+		assert.equal(readFileSync(caddyfilePath, 'utf8'), SAMPLE_BASE);
+		assert.equal(existsSync(join(dir, 'Caddyfile.base')), false);
 
-		// 2. /load failure rolls back BOTH Caddyfile and Caddyfile.base on disk.
+		// 2. /load failure rolls back the single Caddyfile on disk.
 		const failedLoad = await compileAndDeployCaddyfile({
 			baseCaddyfile: `${SAMPLE_BASE}\nnew.example.com {\n\trespond "new"\n}\n`,
-			writeBase: true,
 			routes: [],
 			adminUrl: 'http://127.0.0.1:2019',
 			caddyfilePath,
@@ -301,17 +292,16 @@ test('compileAndDeployCaddyfile reads Caddyfile.base from disk, writes .bak, rol
 		assert.equal(failedLoad.ok, false);
 		assert.equal(failedLoad.stage, 'load');
 		assert.equal(failedLoad.rolledBack, true);
-		assert.equal(readFileSync(caddyfilePath, 'utf8'), initialContent);
-		assert.equal(readFileSync(basePath, 'utf8'), SAMPLE_BASE);
+		assert.equal(readFileSync(caddyfilePath, 'utf8'), SAMPLE_BASE);
 
-		// 3. Omitting baseCaddyfile reads Caddyfile.base fresh from disk and deploys app raw blocks.
+		// 3. Omitting baseCaddyfile extracts Base from the single Caddyfile and appends managed blocks.
 		let loadedPayload = '';
 		const okDeploy = await compileAndDeployCaddyfile({
 			routes: [
 				{
 					appId: 'jellyfin',
-					enabled: true,
-					rawConfig: 'jellyfin.ahmedpatel.dev {\n\timport protected_proxy 10.0.0.4:30013\n}'
+					caddy_enabled: true,
+					caddy_config: 'jellyfin.ahmedpatel.dev {\n\timport protected_proxy 10.0.0.4:30013\n}'
 				}
 			],
 			adminUrl: 'http://127.0.0.1:2019',
@@ -325,12 +315,13 @@ test('compileAndDeployCaddyfile reads Caddyfile.base from disk, writes .bak, rol
 			}
 		});
 		assert.equal(okDeploy.ok, true);
-		assert.equal(readFileSync(`${caddyfilePath}.bak`, 'utf8'), initialContent);
+		assert.equal(readFileSync(`${caddyfilePath}.bak`, 'utf8'), SAMPLE_BASE);
 		assert.equal(readFileSync(caddyfilePath, 'utf8'), loadedPayload);
 		assert.ok(loadedPayload.includes(MANAGED_ROUTES_SEPARATOR));
 		assert.ok(loadedPayload.includes('import protected_proxy 10.0.0.4:30013'));
+		assert.equal(existsSync(join(dir, 'Caddyfile.base')), false);
 
-		// 4. Disabling/removing the last app route compiles ONLY Caddyfile.base and calls /load (zero ghosts).
+		// 4. Disabling/removing the last route regenerates Base-only and reloads Caddy (zero ghosts).
 		let reloadCount = 0;
 		const clearedDeploy = await compileAndDeployCaddyfile({
 			routes: [],
@@ -351,6 +342,7 @@ test('compileAndDeployCaddyfile reads Caddyfile.base from disk, writes .bak, rol
 		assert.equal(readFileSync(caddyfilePath, 'utf8'), SAMPLE_BASE);
 		assert.ok(!loadedPayload.includes('jellyfin.ahmedpatel.dev'));
 		assert.ok(!loadedPayload.includes(MANAGED_ROUTES_SEPARATOR));
+		assert.equal(existsSync(join(dir, 'Caddyfile.base')), false);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

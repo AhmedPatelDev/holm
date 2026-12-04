@@ -4,26 +4,26 @@
 	import { tick } from 'svelte';
 
 	let {
-		route = $bindable({ enabled: false, rawConfig: '' }),
+		route = $bindable({ caddy_enabled: false, caddy_config: '' }),
 		caddyErrors = [],
 		caddyWarnings = [],
 		disabled = false
 	} = $props();
 
-	const hasContent = $derived(Boolean(route?.enabled || route?.rawConfig?.trim()));
+	const hasContent = $derived(Boolean(route?.caddy_enabled || route?.caddy_config?.trim()));
 
 	function toggleEnabled() {
 		if (disabled) return;
-		route = { ...route, enabled: !route.enabled };
+		route = { ...route, caddy_enabled: !route.caddy_enabled };
 	}
 
-	function setRawConfig(value) {
-		route = { ...route, rawConfig: value };
+	function setCaddyConfig(value) {
+		route = { ...route, caddy_config: value };
 	}
 
 	function clearRoute() {
 		if (disabled) return;
-		route = { ...route, enabled: false, rawConfig: '' };
+		route = { ...route, caddy_enabled: false, caddy_config: '' };
 	}
 
 	function onKeydown(event) {
@@ -32,8 +32,8 @@
 		const el = event.currentTarget;
 		const start = el.selectionStart;
 		const end = el.selectionEnd;
-		const current = route.rawConfig || '';
-		setRawConfig(`${current.slice(0, start)}\t${current.slice(end)}`);
+		const current = route.caddy_config || '';
+		setCaddyConfig(`${current.slice(0, start)}\t${current.slice(end)}`);
 		tick().then(() => {
 			el.selectionStart = el.selectionEnd = start + 1;
 		});
@@ -45,7 +45,7 @@
 		<div class="min-w-0">
 			<div class="caddy-block-title">Caddy / Reverse Proxy</div>
 			<div class="caddy-block-hint">
-				Raw Caddyfile site block(s) compiled under <span class="mono">Caddyfile.base</span> when enabled.
+				Raw Caddyfile site block(s) written under the managed routes marker when enabled.
 			</div>
 		</div>
 		<div class="caddy-block-controls">
@@ -55,12 +55,12 @@
 					type="button"
 					class="caddy-switch"
 					role="switch"
-					aria-checked={route.enabled}
+					aria-checked={route.caddy_enabled}
 					aria-label="Enable Caddy route for this entry"
 					{disabled}
 					onclick={toggleEnabled}
 				>
-					<span class="caddy-switch-track" class:is-on={route.enabled}>
+					<span class="caddy-switch-track" class:is-on={route.caddy_enabled}>
 						<span class="caddy-switch-knob"></span>
 					</span>
 				</button>
@@ -103,23 +103,23 @@
 		<span>Raw Caddy Config Block</span>
 		<textarea
 			class="caddy-raw-textarea"
-			class:is-disabled={!route.enabled}
+			class:is-disabled={!route.caddy_enabled}
 			rows="5"
 			spellcheck="false"
 			placeholder={`jellyfin.ahmedpatel.dev {\n\timport protected_proxy 10.0.0.4:30013\n}`}
-			value={route.rawConfig}
+			value={route.caddy_config}
 			{disabled}
-			oninput={(e) => setRawConfig(e.currentTarget.value)}
+			oninput={(e) => setCaddyConfig(e.currentTarget.value)}
 			onkeydown={onKeydown}
 		></textarea>
 	</label>
 	<div class="caddy-block-foot">
-		{#if route.enabled && !route.rawConfig.trim()}
+		{#if route.caddy_enabled && !route.caddy_config.trim()}
 			Route is enabled, but the block is empty — nothing will be emitted until you add a site block.
-		{:else if !route.enabled && route.rawConfig.trim()}
-			Route is disabled — saving removes it from the compiled Caddyfile and reloads Caddy immediately.
+		{:else if !route.caddy_enabled && route.caddy_config.trim()}
+			Route is disabled — saving purges it from the compiled Caddyfile and reloads Caddy immediately.
 		{:else}
-			Saving recompiles from <span class="mono">Caddyfile.base</span>, validates via <span class="mono">/adapt</span>, and reloads Caddy via <span class="mono">/load</span>.
+			Saving recompiles from the Base section of <span class="mono">Caddyfile</span>, validates via <span class="mono">/adapt</span>, and reloads Caddy via <span class="mono">/load</span>.
 		{/if}
 	</div>
 </div>

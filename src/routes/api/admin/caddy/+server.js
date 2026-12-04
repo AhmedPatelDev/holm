@@ -18,8 +18,7 @@ import { parseAdminEndpoint } from '$lib/server/caddy/client.js';
 import {
 	compileAndDeployCaddyfile,
 	inspectCaddyfilePath,
-	readOrSeedBaseCaddyfile,
-	writeBaseCaddyfileToDisk
+	readBaseFromCaddyfile
 } from '$lib/server/caddy/service.js';
 
 function gate({ cookies, url }) {
@@ -51,7 +50,6 @@ export async function GET(event) {
 					updatedAt: null
 				},
 				baseCaddyfile: '',
-				seeded: false,
 				routes: [],
 				appOrder: [],
 				file: inspectCaddyfilePath(DEFAULT_CADDYFILE_PATH),
@@ -66,9 +64,11 @@ export async function GET(event) {
 	await pruneOrphanedCaddyRoutes(validIds);
 
 	const routes = (await listCaddyRoutes()).filter((route) => validIds.has(route.appId));
-	const base = readOrSeedBaseCaddyfile(settings.caddyfilePath);
+	const base = readBaseFromCaddyfile(settings.caddyfilePath);
 	const baseCaddyfile = base.ok ? base.content : '';
-	const compiledPreview = compileCaddyfile(baseCaddyfile, settings.enabled ? routes : [], { appOrder });
+	const compiledPreview = compileCaddyfile(baseCaddyfile, settings.enabled ? routes : [], {
+		appOrder
+	});
 
 	return json(
 		{
@@ -76,8 +76,6 @@ export async function GET(event) {
 			settings,
 			baseCaddyfile,
 			baseReadError: base.ok ? null : base.error,
-			seeded: Boolean(base.seeded),
-			seedWriteError: base.seedWriteError || null,
 			routes,
 			appOrder,
 			file: inspectCaddyfilePath(settings.caddyfilePath),
@@ -129,18 +127,13 @@ export async function PUT(event) {
 	await pruneOrphanedCaddyRoutes(validIds);
 	const allRoutes = (await listCaddyRoutes()).filter((route) => validIds.has(route.appId));
 
-	// When integration is enabled, compile Caddyfile.base + all enabled app blocks.
-	// When integration is disabled (including toggling off), compile ONLY Caddyfile.base
-	// so disabling integration removes all managed routes with zero ghosts.
+	// When integration is enabled, compile Base + enabled app blocks from holm.db.
+	// When disabled (including toggling off), compile ONLY Base so zero managed
+	// routes remain on disk or in Caddy's active memory.
 	const routesForCompile = nextEnabled ? allRoutes : [];
 
-	// Always compile, validate (/adapt), write, and live-reload (/load) whenever:
-	//   - integration is enabled, OR
-	//   - integration was just toggled from enabled -> disabled (to clear managed routes), OR
-	//   - caller explicitly requested reload, OR
-	//   - caller saved the Base Caddyfile while Caddy is configured.
 	const shouldDeploy =
-		nextEnabled || current.enabled || body?.reload === true;
+		nextEnabled || current.enabled || body?.reload === true || hasBaseUpdate;
 
 	if (shouldDeploy) {
 		const deployed = await compileAndDeployCaddyfile({
@@ -148,8 +141,7 @@ export async function PUT(event) {
 			routes: routesForCompile,
 			adminUrl: nextAdminUrl,
 			caddyfilePath: nextPath,
-			appOrder,
-			writeBase: hasBaseUpdate
+			appOrder
 		});
 
 		if (!deployed.ok) {
@@ -190,28 +182,13 @@ export async function PUT(event) {
 		);
 	}
 
-	// Integration is off and was already off: write Caddyfile.base directly to disk if
-	// provided and persist connection settings without requiring Caddy to be running yet.
-	let baseText = '';
-	if (hasBaseUpdate) {
-		const written = writeBaseCaddyfileToDisk(nextPath, nextBase);
-		if (!written.ok) {
-			return json(
-				{ ok: false, stage: 'write', error: written.error, errors: [{ message: written.error }] },
-				{ status: written.status || 500 }
-			);
-		}
-		baseText = written.content;
-	} else {
-		const loaded = readOrSeedBaseCaddyfile(nextPath);
-		baseText = loaded.ok ? loaded.content : '';
-	}
-
 	const saved = await saveCaddySettings({
 		enabled: nextEnabled,
 		adminUrl: nextAdminUrl,
 		caddyfilePath: nextPath
 	});
+	const loaded = readBaseFromCaddyfile(saved.caddyfilePath);
+	const baseText = loaded.ok ? loaded.content : '';
 	const compiledPreview = compileCaddyfile(baseText, [], { appOrder });
 
 	return json(

@@ -137,8 +137,8 @@ async function ensureInit() {
 			    fetched_at   TEXT NOT NULL DEFAULT (datetime('now'))
 			  );
 
-			  -- Admin-only Caddy connection settings. The Base Caddyfile itself
-			  -- lives on disk (<dir>/Caddyfile.base), never in SQLite.
+			  -- Admin-only Caddy connection settings. The single Caddyfile lives
+			  -- on disk; only the Admin API URL and file path live in SQLite.
 			  CREATE TABLE IF NOT EXISTS caddy_settings (
 			    id             INTEGER PRIMARY KEY CHECK (id = 1),
 			    enabled        INTEGER NOT NULL DEFAULT 0,
@@ -149,10 +149,10 @@ async function ensureInit() {
 
 			  -- Admin-managed raw Caddy config block per App/Service.
 			  CREATE TABLE IF NOT EXISTS caddy_routes (
-			    app_id      TEXT PRIMARY KEY,
-			    enabled     INTEGER NOT NULL DEFAULT 0,
-			    raw_config  TEXT NOT NULL DEFAULT '',
-			    updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+			    app_id        TEXT PRIMARY KEY,
+			    caddy_enabled INTEGER NOT NULL DEFAULT 0,
+			    caddy_config  TEXT NOT NULL DEFAULT '',
+			    updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
 			  );
 			`);
 
@@ -174,19 +174,36 @@ async function ensureInit() {
 				`);
 			}
 
-			// Migrate earlier structured caddy_routes schema to raw per-app blocks.
+			// Migrate earlier caddy_routes schemas to (app_id, caddy_enabled, caddy_config).
 			const caddyRoutesCols = queryAll('PRAGMA table_info(caddy_routes)');
-			if (!caddyRoutesCols.some((column) => column.name === 'raw_config')) {
-				db.run(`
-				  DROP INDEX IF EXISTS caddy_routes_app;
-				  DROP TABLE caddy_routes;
-				  CREATE TABLE caddy_routes (
-				    app_id      TEXT PRIMARY KEY,
-				    enabled     INTEGER NOT NULL DEFAULT 0,
-				    raw_config  TEXT NOT NULL DEFAULT '',
-				    updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
-				  );
-				`);
+			const hasCaddyConfig = caddyRoutesCols.some((column) => column.name === 'caddy_config');
+			if (!hasCaddyConfig) {
+				const hadRawConfig = caddyRoutesCols.some((column) => column.name === 'raw_config');
+				if (hadRawConfig) {
+					db.run(`
+					  CREATE TABLE caddy_routes_next (
+					    app_id        TEXT PRIMARY KEY,
+					    caddy_enabled INTEGER NOT NULL DEFAULT 0,
+					    caddy_config  TEXT NOT NULL DEFAULT '',
+					    updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
+					  );
+					  INSERT OR REPLACE INTO caddy_routes_next (app_id, caddy_enabled, caddy_config, updated_at)
+					  SELECT app_id, enabled, raw_config, updated_at FROM caddy_routes;
+					  DROP TABLE caddy_routes;
+					  ALTER TABLE caddy_routes_next RENAME TO caddy_routes;
+					`);
+				} else {
+					db.run(`
+					  DROP INDEX IF EXISTS caddy_routes_app;
+					  DROP TABLE caddy_routes;
+					  CREATE TABLE caddy_routes (
+					    app_id        TEXT PRIMARY KEY,
+					    caddy_enabled INTEGER NOT NULL DEFAULT 0,
+					    caddy_config  TEXT NOT NULL DEFAULT '',
+					    updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
+					  );
+					`);
+				}
 			}
 
 			// The old per-user integrations surface was replaced by admin-owned
@@ -697,8 +714,8 @@ function rowToCaddyRoute(row) {
 	return normalizeAppCaddyRoute(
 		{
 			appId: row.app_id,
-			enabled: row.enabled === 1,
-			rawConfig: row.raw_config || ''
+			caddy_enabled: row.caddy_enabled === 1,
+			caddy_config: row.caddy_config || ''
 		},
 		row.app_id
 	);
@@ -765,7 +782,7 @@ export async function listCaddyRoutes() {
 	await ensureInit();
 	if (!db) return [];
 	const rows = queryAll(
-		'SELECT app_id, enabled, raw_config FROM caddy_routes ORDER BY app_id COLLATE NOCASE'
+		'SELECT app_id, caddy_enabled, caddy_config FROM caddy_routes ORDER BY app_id COLLATE NOCASE'
 	);
 	return rows.map(rowToCaddyRoute);
 }
@@ -774,7 +791,7 @@ export async function getAppCaddyRoute(appId) {
 	await ensureInit();
 	if (!db || !appId) return null;
 	const row = queryOne(
-		'SELECT app_id, enabled, raw_config FROM caddy_routes WHERE app_id = ?',
+		'SELECT app_id, caddy_enabled, caddy_config FROM caddy_routes WHERE app_id = ?',
 		[String(appId)]
 	);
 	return row ? rowToCaddyRoute(row) : null;
@@ -792,20 +809,20 @@ export async function upsertAppCaddyRoute(appId, route, { previousAppId = null }
 		}
 
 		const normalized = normalizeAppCaddyRoute(route, targetId);
-		if (!normalized.enabled && !normalized.rawConfig.trim()) {
+		if (!normalized.caddy_enabled && !normalized.caddy_config.trim()) {
 			db.run('DELETE FROM caddy_routes WHERE app_id = ?', [targetId]);
 			saveToDisk();
-			return { appId: targetId, enabled: false, rawConfig: '' };
+			return { appId: targetId, caddy_enabled: false, caddy_config: '' };
 		}
 
 		db.run(
-			`INSERT INTO caddy_routes (app_id, enabled, raw_config, updated_at)
+			`INSERT INTO caddy_routes (app_id, caddy_enabled, caddy_config, updated_at)
 			 VALUES (?, ?, ?, datetime('now'))
 			 ON CONFLICT(app_id) DO UPDATE SET
-			   enabled    = excluded.enabled,
-			   raw_config = excluded.raw_config,
-			   updated_at = datetime('now')`,
-			[targetId, normalized.enabled ? 1 : 0, normalized.rawConfig]
+			   caddy_enabled = excluded.caddy_enabled,
+			   caddy_config  = excluded.caddy_config,
+			   updated_at    = datetime('now')`,
+			[targetId, normalized.caddy_enabled ? 1 : 0, normalized.caddy_config]
 		);
 		saveToDisk();
 		return normalized;

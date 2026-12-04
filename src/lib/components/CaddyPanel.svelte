@@ -3,6 +3,7 @@
 	import {
 		DEFAULT_CADDY_ADMIN_URL,
 		DEFAULT_CADDYFILE_PATH,
+		MANAGED_ROUTES_SEPARATOR,
 		compileCaddyfile
 	} from '$lib/caddy.js';
 
@@ -34,7 +35,7 @@
 	let gutterEl = $state(null);
 
 	const enabledRoutesCount = $derived(
-		routes.filter((r) => r.enabled && r.rawConfig?.trim()).length
+		routes.filter((r) => r.caddy_enabled && r.caddy_config?.trim()).length
 	);
 	const compiledPreview = $derived(
 		compileCaddyfile(baseCaddyfile, enabled ? routes : [], { appOrder })
@@ -85,13 +86,6 @@
 
 			if (data.baseReadError) {
 				statusBanner = { ok: false, message: data.baseReadError };
-			} else if (data.seedWriteError) {
-				statusBanner = { ok: false, message: data.seedWriteError };
-			} else if (data.seeded) {
-				statusBanner = {
-					ok: true,
-					message: `Automatically seeded ${fileInfo?.basePath || 'Caddyfile.base'} from the existing Caddyfile on disk.`
-				};
 			}
 		} catch (err) {
 			loadError = err?.message || 'Could not load Caddy settings.';
@@ -187,7 +181,7 @@
 				ok: true,
 				message: enabled
 					? `Caddy integration enabled and live-reloaded (${enabledRoutesCount} active app ${enabledRoutesCount === 1 ? 'route' : 'routes'}).`
-					: 'Caddy integration disabled — compiled Caddyfile.base only and reloaded Caddy.'
+					: 'Caddy integration disabled — wrote Base section only and reloaded Caddy.'
 			};
 			notifyChanged();
 		} catch (err) {
@@ -230,7 +224,7 @@
 						? 'Caddy validation (/adapt) failed'
 						: data.stage === 'load'
 							? data.rolledBack
-								? 'Caddy reload (/load) failed — previous files restored'
+								? 'Caddy reload (/load) failed — previous Caddyfile restored'
 								: 'Caddy reload (/load) failed'
 							: data.stage === 'write'
 								? 'Could not write Caddyfile to disk'
@@ -259,7 +253,7 @@
 
 			statusBanner = {
 				ok: true,
-				message: `Saved ${fileInfo?.basePath || 'Caddyfile.base'}, compiled to ${fileInfo?.path || caddyfilePath}, and live-reloaded Caddy.`
+				message: `Validated, wrote ${fileInfo?.path || caddyfilePath}, and live-reloaded Caddy.`
 			};
 			notifyChanged();
 		} catch (err) {
@@ -320,7 +314,7 @@
 			{/if}
 		</div>
 		<p class="text-[0.72rem] text-content-dim mt-1 max-w-2xl leading-relaxed">
-			Edit <span class="font-mono">Caddyfile.base</span> directly on disk and compile enabled per-app raw Caddy blocks beneath it. Every save or route change validates via <span class="font-mono">POST /adapt</span>, writes a <span class="font-mono">.bak</span> backup, and reloads via <span class="font-mono">POST /load</span>.
+			Manage your single <span class="font-mono">Caddyfile</span> directly on disk. Everything above the managed section marker is edited here; enabled per-app Caddy blocks stored in <span class="font-mono">holm.db</span> are regenerated below it on every validate (<span class="font-mono">POST /adapt</span>) and live reload (<span class="font-mono">POST /load</span>).
 		</p>
 	</header>
 
@@ -344,9 +338,9 @@
 		<section class="mb-5 rounded-xl border border-border-card bg-surface-input/30 p-4" aria-labelledby="caddy-connection-title">
 			<div class="flex items-start justify-between gap-3 mb-3.5">
 				<div class="min-w-0">
-					<div class="text-[0.8rem] font-semibold text-content" id="caddy-connection-title">Connection &amp; output file</div>
+					<div class="text-[0.8rem] font-semibold text-content" id="caddy-connection-title">Connection &amp; Caddyfile path</div>
 					<p class="text-[0.68rem] text-content-dim mt-0.5 leading-relaxed">
-						Enable Caddy integration to expose per-app Reverse Proxy config blocks inside <span class="font-mono">Configure → Config</span>. Toggling off recompiles with only <span class="font-mono">Caddyfile.base</span>.
+						Enable Caddy integration to expose per-app Reverse Proxy config blocks inside <span class="font-mono">Configure → Config</span>. Toggling off removes the managed section and reloads Caddy.
 					</p>
 				</div>
 				<button
@@ -379,7 +373,7 @@
 				</label>
 
 				<label class="flex flex-col gap-1">
-					<span class="text-[0.64rem] font-medium text-content-dim uppercase tracking-wider">Compiled Caddyfile Output Path</span>
+					<span class="text-[0.64rem] font-medium text-content-dim uppercase tracking-wider">Caddyfile Path</span>
 					<input
 						type="text"
 						class="rounded-lg border border-border-card bg-surface-input text-content text-[0.74rem] font-mono px-2.5 py-2"
@@ -387,11 +381,10 @@
 						bind:value={caddyfilePath}
 					/>
 					<span class="text-[0.62rem] text-content-dim leading-relaxed">
-						Base file: <span class="font-mono">{fileInfo?.basePath || 'Caddyfile.base'}</span>
-						{#if fileInfo?.baseExists}
-							({fileInfo.baseWritable ? 'writable' : 'read-only'})
+						{#if fileInfo?.exists}
+							File exists at <span class="font-mono">{fileInfo.path}</span> ({fileInfo.writable ? 'writable' : 'read-only'}).
 						{:else}
-							(created automatically on seed/save)
+							File will be created at <span class="font-mono">{fileInfo?.path || caddyfilePath}</span> on save.
 						{/if}
 					</span>
 				</label>
@@ -410,13 +403,13 @@
 			</div>
 		</section>
 
-		<!-- 2. Disk-Backed Base Caddyfile Editor -->
+		<!-- 2. Base Section of Single Caddyfile on Disk -->
 		<section class="mb-5 rounded-xl border border-border-card bg-surface-input/30 p-4" aria-labelledby="caddy-base-title">
 			<div class="flex items-start justify-between gap-3 flex-wrap mb-3">
 				<div class="min-w-0">
-					<div class="text-[0.8rem] font-semibold text-content" id="caddy-base-title">Base Caddyfile (on disk)</div>
+					<div class="text-[0.8rem] font-semibold text-content" id="caddy-base-title">Base Caddyfile section</div>
 					<p class="text-[0.68rem] text-content-dim mt-0.5 max-w-2xl leading-relaxed">
-						Read directly from <span class="font-mono">{fileInfo?.basePath || 'Caddyfile.base'}</span>. External edits via SSH appear here immediately; enabled App/Service blocks are appended beneath on compile.
+						Everything above <span class="font-mono">{MANAGED_ROUTES_SEPARATOR}</span> in <span class="font-mono">{fileInfo?.path || caddyfilePath}</span>. External edits above the marker are picked up directly from disk.
 					</p>
 				</div>
 				<button
@@ -424,7 +417,7 @@
 					class="px-2.5 py-1.5 rounded-lg border border-border-card bg-surface-input text-content-dim text-[0.68rem] font-medium cursor-pointer hover:text-content transition shrink-0"
 					onclick={load}
 					disabled={saving || toggling}
-					title="Re-read Caddyfile.base directly from disk"
+					title="Re-read the Base section directly from Caddyfile on disk"
 				>Reload from Disk</button>
 			</div>
 
@@ -439,7 +432,7 @@
 					class="caddy-textarea"
 					spellcheck="false"
 					wrap="off"
-					aria-label="Base Caddyfile"
+					aria-label="Base Caddyfile section"
 					placeholder={`{\n\tadmin 0.0.0.0:2019\n}\n\n(protected_proxy) {\n\treverse_proxy {args[0]}\n}`}
 					bind:value={baseCaddyfile}
 					onscroll={syncScroll}
@@ -489,7 +482,7 @@
 					class="px-3 py-1.5 rounded-lg border border-border-card bg-surface-card-strong text-content text-[0.72rem] font-medium cursor-pointer hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed transition"
 					onclick={saveAndReload}
 					disabled={saving || toggling}
-				>{saving ? 'Validating & Reloading…' : 'Save Base & Reload Caddy'}</button>
+				>{saving ? 'Validating & Reloading…' : 'Save & Reload Caddy'}</button>
 				<button
 					type="button"
 					class="px-3 py-1.5 rounded-lg border border-border-card bg-transparent text-content-dim text-[0.72rem] font-medium cursor-pointer hover:text-content transition"
@@ -507,9 +500,9 @@
 						<div class="text-[0.78rem] font-semibold text-content">Compiled Caddyfile preview</div>
 						<div class="text-[0.64rem] text-content-dim">
 							{#if enabled}
-								Caddyfile.base + {enabledRoutesCount} enabled App/Service {enabledRoutesCount === 1 ? 'block' : 'blocks'}
+								Base section + {enabledRoutesCount} enabled App/Service {enabledRoutesCount === 1 ? 'block' : 'blocks'}
 							{:else}
-								Caddyfile.base only (integration disabled)
+								Base section only (integration disabled)
 							{/if}
 						</div>
 					</div>
