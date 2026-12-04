@@ -5,6 +5,7 @@
 	import { prefs } from '$lib/stores/prefs.js';
 	import { buildAppsFromConfig } from '$lib/apps.js';
 	import ServiceWidgetsPanel from '$lib/components/ServiceWidgetsPanel.svelte';
+	import CaddyPanel from '$lib/components/CaddyPanel.svelte';
 	import { getWallpaperThumbUrl } from '$lib/wallpaper.js';
 	import { browser } from '$app/environment';
 	import { confirmDiscardUnsaved } from '$lib/unsaved.js';
@@ -426,6 +427,7 @@
 		...(adminEnabled
 			? [
 					{ id: 'integrations', label: 'Integrations', svg: '<path d="M9 2v6"/><path d="M15 2v6"/><path d="M12 17v5"/><path d="M5 8h14a2 2 0 0 1 2 2v3a5 5 0 0 1-5 5H8a5 5 0 0 1-5-5v-3a2 2 0 0 1 2-2z"/>' },
+					{ id: 'caddy', label: 'Caddy', svg: '<rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7.5" cy="7" r="1" fill="currentColor" stroke="none"/><circle cx="7.5" cy="17" r="1" fill="currentColor" stroke="none"/><path d="M11 7h6M11 17h6"/>' },
 					{ id: 'config', label: 'Config', svg: '<path d="M4 7h16M4 12h16M4 17h16"/><circle cx="8" cy="7" r="2" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="2" fill="currentColor" stroke="none"/><circle cx="10" cy="17" r="2" fill="currentColor" stroke="none"/>' }
 				]
 			: [])
@@ -1132,6 +1134,10 @@
 					serviceHealthEnabled={serviceHealthWidgetEnabled}
 					onServiceHealthEnabledChange={(enabled) => setDashboardWidgetEnabled('service-health', enabled)}
 				/>
+
+				{:else if activeTab === 'caddy'}
+				<!-- ═══ CADDY TAB (admins) ═══ -->
+				<CaddyPanel />
 
 				{:else if activeTab === 'config'}
 				<!-- ═══ CONFIG TAB (admins) ═══ -->

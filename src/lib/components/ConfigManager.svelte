@@ -4,8 +4,10 @@
 	import { invalidateAll } from '$app/navigation';
 	import AppIcon from '$lib/components/AppIcon.svelte';
 	import TagInput from '$lib/components/TagInput.svelte';
+	import AppCaddyEditor from '$lib/components/AppCaddyEditor.svelte';
 	import { resolveIcon } from '$lib/apps.js';
 	import { healthCheckError } from '$lib/healthCheck.js';
+	import { validateRoutes as validateCaddyRoutes } from '$lib/caddy.js';
 	import { CONFIG_CARD_SIZE_CHOICES, configCardSize } from '$lib/cardSizes.js';
 	import { normalizeAccentColor } from '$lib/cardPresentation.js';
 	import {
@@ -48,6 +50,7 @@
 	let toast = $state(null);
 	let toastTimer = null;
 	let saving = $state(false);
+	let editorSaving = $state(false);
 	let search = $state('');
 	let filter = $state('all');
 	let editor = $state(null);
@@ -55,17 +58,33 @@
 	let textareaEl = $state(null);
 	let gutterEl = $state(null);
 
+	// Caddy reverse-proxy integration state (loaded when admin has Caddy enabled).
+	let caddyEnabled = $state(false);
+	let caddySnippets = $state([]);
+	let caddyAllRoutes = $state([]);
+
 	const dirty = $derived(raw !== savedRaw);
-	// Merely selecting a row must not count as an unsaved change: only the
-	// buffer diverging from the values it opened with does.
-	const formDirty = $derived.by(() => {
+	const appFieldsDirty = $derived.by(() => {
 		if (!editor) return false;
 		return JSON.stringify(editor.form) !== JSON.stringify(editor.initialForm);
 	});
+	const caddyRoutesDirty = $derived.by(() => {
+		if (!editor || !caddyEnabled) return false;
+		return JSON.stringify(editor.caddyRoutes) !== JSON.stringify(editor.initialCaddyRoutes);
+	});
+	// Merely selecting a row must not count as an unsaved change: only the
+	// buffer diverging from the values it opened with does.
+	const formDirty = $derived(appFieldsDirty || caddyRoutesDirty);
 	const hasChanges = $derived(dirty || formDirty);
 	const readOnly = $derived(status ? status.writable === false : false);
 	const apps = $derived(flattenApps(config?.apps || []));
 	const legacy = $derived(isLegacyApps(config?.apps));
+	const appNamesById = $derived(
+		Object.fromEntries(apps.filter((app) => app?.id).map((app) => [app.id, app.name || app.id]))
+	);
+	const caddyEnabledAppIds = $derived(
+		new Set(caddyAllRoutes.filter((route) => route.enabled && route.domain).map((route) => route.appId))
+	);
 
 	const filteredApps = $derived.by(() => {
 		const term = search.trim().toLowerCase();
@@ -130,8 +149,34 @@
 
 	onMount(() => {
 		load();
+		loadCaddy();
+		if (!browser) return;
+		const onCaddyChanged = () => loadCaddy();
+		window.addEventListener('holm:caddy-changed', onCaddyChanged);
+		return () => window.removeEventListener('holm:caddy-changed', onCaddyChanged);
 	});
 	onDestroy(() => clearTimeout(toastTimer));
+
+	async function loadCaddy() {
+		try {
+			const response = await fetch('/api/admin/caddy', { headers: { accept: 'application/json' } });
+			if (!response.ok) return;
+			const data = await response.json().catch(() => ({}));
+			caddyEnabled = data.database !== false && data.settings?.enabled === true;
+			caddySnippets = Array.isArray(data.snippets) ? data.snippets : [];
+			caddyAllRoutes = Array.isArray(data.routes) ? data.routes : [];
+			if (editor && !caddyRoutesDirty) {
+				const targetId = editor.originalAppId || editor.form.id;
+				const fresh = targetId
+					? caddyAllRoutes.filter((route) => route.appId === targetId)
+					: [];
+				editor.caddyRoutes = snapshot(fresh);
+				editor.initialCaddyRoutes = snapshot(fresh);
+			}
+		} catch {
+			/* Caddy state is optional here */
+		}
+	}
 
 	$effect(() => {
 		if (!onstate) return;
@@ -241,13 +286,21 @@
 		if (!app) return;
 		const iconIsObject = !!app.icon && typeof app.icon === 'object';
 		const form = buildForm(app);
+		const appRoutes = app.id
+			? caddyAllRoutes.filter((route) => route.appId === app.id)
+			: [];
 		editor = {
 			index,
+			originalAppId: app.id || '',
 			idTouched: true,
 			iconIsObject,
 			originalIcon: iconIsObject ? app.icon : null,
 			initialForm: snapshot(form),
 			form,
+			caddyRoutes: snapshot(appRoutes),
+			initialCaddyRoutes: snapshot(appRoutes),
+			caddyErrors: [],
+			caddyWarnings: [],
 			optionalOpen: !!(form.app_store.ios || form.app_store.android || form.browser_extension)
 		};
 		formError = '';
@@ -288,11 +341,16 @@
 		formError = '';
 		editor = {
 			index: null,
+			originalAppId: '',
 			idTouched: false,
 			iconIsObject: false,
 			originalIcon: null,
 			initialForm: snapshot(form),
 			form,
+			caddyRoutes: [],
+			initialCaddyRoutes: [],
+			caddyErrors: [],
+			caddyWarnings: [],
 			optionalOpen: false
 		};
 	}
@@ -308,6 +366,9 @@
 		if (!editor) return;
 		if (!confirm('Discard the changes to this entry?')) return;
 		editor.form = snapshot(editor.initialForm);
+		editor.caddyRoutes = snapshot(editor.initialCaddyRoutes || []);
+		editor.caddyErrors = [];
+		editor.caddyWarnings = [];
 		editor.idTouched = true;
 		formError = '';
 	}
@@ -329,12 +390,15 @@
 		editor.form.id = value;
 	}
 
-	function saveEditor() {
-		if (!editor) return true;
+	async function saveEditor() {
+		if (!editor || editorSaving) return true;
 		const form = editor.form;
 		const id = form.id.trim();
 		const name = form.name.trim();
 		const url = form.url.trim();
+		const fieldsChanged = appFieldsDirty;
+		const routesChanged = caddyRoutesDirty;
+		const idRenamed = Boolean(editor.originalAppId && editor.originalAppId !== id);
 
 		if (!name) {
 			formError = 'Name is required.';
@@ -373,73 +437,162 @@
 			return false;
 		}
 
-		ensureFlatApps();
-		const original = editor.index !== null ? { ...config.apps[editor.index] } : {};
-		const app = { ...original };
-		app.id = id;
-		app.name = name;
-		app.url = url;
+		// When Caddy integration is active, validate & reload Caddy routes via
+		// Compile → Validate (/adapt) → Write → Reload (/load) before finalizing.
+		let caddyReloaded = false;
+		let caddyWarnings = [];
+		const shouldSyncCaddy =
+			caddyEnabled && (routesChanged || (idRenamed && (editor.caddyRoutes?.length || 0) > 0));
 
-		if (form.icon.trim()) app.icon = form.icon.trim();
-		else if (!editor.iconIsObject) delete app.icon;
+		if (shouldSyncCaddy) {
+			editor.caddyErrors = [];
+			editor.caddyWarnings = [];
+			const normalizedForApp = (editor.caddyRoutes || []).map((route) => ({ ...route, appId: id }));
+			const otherRoutes = caddyAllRoutes.filter(
+				(route) => route.appId !== id && (!editor.originalAppId || route.appId !== editor.originalAppId)
+			);
+			const localErrors = validateCaddyRoutes(
+				[...otherRoutes, ...normalizedForApp],
+				caddySnippets,
+				{ appNamesById: { ...appNamesById, [id]: name } }
+			);
+			if (localErrors.length) {
+				editor.caddyErrors = localErrors;
+				formError = localErrors[0].message;
+				return false;
+			}
 
-		if (form.description.trim()) app.description = form.description.trim();
-		else delete app.description;
-
-		if (form.service) app.service = true;
-		else delete app.service;
-		if (form.self_hosted) app.self_hosted = true;
-		else delete app.self_hosted;
-		if (!form.default_visible) app.default_visible = false;
-		else delete app.default_visible;
-
-		if (form.groups.length) app.groups = [...form.groups];
-		else delete app.groups;
-		if (form.tags.length) app.tags = [...form.tags];
-		else delete app.tags;
-
-		if (healthCheck) app.health_check = healthCheck;
-		else delete app.health_check;
-
-		if (form.icon_style === 'bare') app.icon_style = 'bare';
-		else delete app.icon_style;
-		const normalizedAccent = accentColor ? normalizeAccentColor(accentColor) : null;
-		if (normalizedAccent) app.accent_color = normalizedAccent;
-		else delete app.accent_color;
-		if (cardSizeValue === 'default') delete app.card_size;
-		else app.card_size = cardSizeValue;
-
-		const store = { ...(original.app_store || {}) };
-		const ios = form.app_store.ios.trim();
-		const android = form.app_store.android.trim();
-		if (ios) store.ios = ios;
-		else delete store.ios;
-		if (android) store.android = android;
-		else delete store.android;
-		if (Object.keys(store).length) app.app_store = store;
-		else delete app.app_store;
-
-		if (form.browser_extension.trim()) app.browser_extension = form.browser_extension.trim();
-		else delete app.browser_extension;
+			editorSaving = true;
+			try {
+				const res = await fetch(`/api/admin/caddy/routes/${encodeURIComponent(id)}`, {
+					method: 'PUT',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						routes: normalizedForApp,
+						previousAppId: idRenamed ? editor.originalAppId : null,
+						appName: name
+					})
+				});
+				const data = await res.json().catch(() => ({}));
+				if (!res.ok || !data.ok) {
+					editor.caddyErrors =
+						Array.isArray(data.errors) && data.errors.length
+							? data.errors
+							: [{ message: data.error || `Caddy reload failed (HTTP ${res.status}).` }];
+					editor.caddyWarnings = Array.isArray(data.warnings) ? data.warnings : [];
+					formError = data.error || editor.caddyErrors[0]?.message || 'Caddy validation failed.';
+					showToast('error', `Caddy: ${formError}`, true);
+					return false;
+				}
+				caddyAllRoutes = Array.isArray(data.allRoutes) ? data.allRoutes : caddyAllRoutes;
+				caddyReloaded = data.reloaded === true;
+				caddyWarnings = Array.isArray(data.warnings) ? data.warnings : [];
+			} catch (err) {
+				const message = err?.message || 'Could not save Caddy routes.';
+				editor.caddyErrors = [{ message }];
+				formError = message;
+				showToast('error', `Caddy: ${message}`, true);
+				return false;
+			} finally {
+				editorSaving = false;
+			}
+		}
 
 		const wasNew = editor.index === null;
-		if (wasNew) config.apps.push(app);
-		else config.apps[editor.index] = app;
+		if (wasNew || fieldsChanged) {
+			ensureFlatApps();
+			const original = editor.index !== null ? { ...config.apps[editor.index] } : {};
+			const app = { ...original };
+			app.id = id;
+			app.name = name;
+			app.url = url;
 
-		const target = wasNew ? config.apps.length - 1 : editor.index;
-		syncRaw();
-		// Keep the item selected so the inspector stays put; re-read it so the
-		// buffer's baseline matches what was actually written to the draft.
-		openEditor(target);
-		showToast('ok', wasNew ? 'App added to the draft. Save Config to write config.yml.' : 'Entry updated in the draft. Save Config to write config.yml.');
+			if (form.icon.trim()) app.icon = form.icon.trim();
+			else if (!editor.iconIsObject) delete app.icon;
+
+			if (form.description.trim()) app.description = form.description.trim();
+			else delete app.description;
+
+			if (form.service) app.service = true;
+			else delete app.service;
+			if (form.self_hosted) app.self_hosted = true;
+			else delete app.self_hosted;
+			if (!form.default_visible) app.default_visible = false;
+			else delete app.default_visible;
+
+			if (form.groups.length) app.groups = [...form.groups];
+			else delete app.groups;
+			if (form.tags.length) app.tags = [...form.tags];
+			else delete app.tags;
+
+			if (healthCheck) app.health_check = healthCheck;
+			else delete app.health_check;
+
+			if (form.icon_style === 'bare') app.icon_style = 'bare';
+			else delete app.icon_style;
+			const normalizedAccent = accentColor ? normalizeAccentColor(accentColor) : null;
+			if (normalizedAccent) app.accent_color = normalizedAccent;
+			else delete app.accent_color;
+			if (cardSizeValue === 'default') delete app.card_size;
+			else app.card_size = cardSizeValue;
+
+			const store = { ...(original.app_store || {}) };
+			const ios = form.app_store.ios.trim();
+			const android = form.app_store.android.trim();
+			if (ios) store.ios = ios;
+			else delete store.ios;
+			if (android) store.android = android;
+			else delete store.android;
+			if (Object.keys(store).length) app.app_store = store;
+			else delete app.app_store;
+
+			if (form.browser_extension.trim()) app.browser_extension = form.browser_extension.trim();
+			else delete app.browser_extension;
+
+			if (wasNew) config.apps.push(app);
+			else config.apps[editor.index] = app;
+
+			const target = wasNew ? config.apps.length - 1 : editor.index;
+			syncRaw();
+			// Keep the item selected so the inspector stays put; re-read it so the
+			// buffer's baseline matches what was actually written to the draft.
+			openEditor(target);
+			if (editor) editor.caddyWarnings = caddyWarnings;
+			showToast(
+				'ok',
+				wasNew
+					? caddyReloaded
+						? 'App added to draft and Caddy reloaded. Save Config to write config.yml.'
+						: 'App added to the draft. Save Config to write config.yml.'
+					: caddyReloaded
+						? 'Entry updated in draft and Caddy reloaded. Save Config to write config.yml.'
+						: 'Entry updated in the draft. Save Config to write config.yml.'
+			);
+		} else if (shouldSyncCaddy) {
+			openEditor(editor.index);
+			if (editor) editor.caddyWarnings = caddyWarnings;
+			showToast('ok', caddyReloaded ? 'Caddy routes validated and reloaded.' : 'Caddy routes saved.');
+		}
+
 		return true;
 	}
 
-	function deleteApp(index) {
+	async function deleteApp(index) {
 		ensureFlatApps();
 		const app = config?.apps?.[index];
 		if (!app) return;
 		if (!confirm(`Delete "${app.name || app.id}"? It is removed from config.yml when you save.`)) return;
+		if (caddyEnabled && app.id && caddyAllRoutes.some((route) => route.appId === app.id)) {
+			try {
+				const res = await fetch(`/api/admin/caddy/routes/${encodeURIComponent(app.id)}`, {
+					method: 'DELETE'
+				});
+				const data = await res.json().catch(() => ({}));
+				if (res.ok && Array.isArray(data.allRoutes)) caddyAllRoutes = data.allRoutes;
+			} catch {
+				/* proceed with config draft removal */
+			}
+		}
 		config.apps.splice(index, 1);
 		if (editor) {
 			if (editor.index === index) editor = null;
@@ -549,7 +702,8 @@
 	// stale draft.
 	export async function saveConfig() {
 		if (!config || saving) return;
-		if (editor && formDirty && !saveEditor()) return;
+		if (editor && formDirty && !(await saveEditor())) return;
+		if (!dirty) return;
 
 		const text = mode === 'visual' ? configToYaml(config) : raw;
 		if (mode === 'visual') raw = text;
@@ -765,6 +919,9 @@
 										{/if}
 									</span>
 								</span>
+								{#if caddyEnabled && row.app.id && caddyEnabledAppIds.has(row.app.id)}
+									<span class="pill">Caddy</span>
+								{/if}
 								{#if row.app.service}
 									<span class="pill service">Service</span>
 								{/if}
@@ -1031,6 +1188,27 @@
 								</div>
 							</div>
 
+							{#if caddyEnabled}
+								<div class="group">
+									<AppCaddyEditor
+										bind:routes={editor.caddyRoutes}
+										snippets={caddySnippets}
+										otherRoutes={caddyAllRoutes.filter(
+											(route) =>
+												route.appId !== editor.form.id &&
+												(!editor.originalAppId || route.appId !== editor.originalAppId)
+										)}
+										{appNamesById}
+										appId={editor.form.id}
+										appUrl={editor.form.url}
+										healthCheck={editor.form.health_check}
+										caddyErrors={editor.caddyErrors || []}
+										caddyWarnings={editor.caddyWarnings || []}
+										disabled={editorSaving}
+									/>
+								</div>
+							{/if}
+
 							<div class="group">
 								<button
 									type="button"
@@ -1069,9 +1247,9 @@
 							</div>
 							<div class="foot-right">
 								{#if formDirty}<span class="foot-note">Unsaved entry</span>{/if}
-								<button class="btn ghost" type="button" disabled={!formDirty} onclick={discardEditor}>Discard</button>
-								<button class="btn primary" type="button" disabled={!formDirty} onclick={saveEditor}>
-									{editor.index === null ? 'Add to draft' : 'Save Changes'}
+								<button class="btn ghost" type="button" disabled={!formDirty || editorSaving} onclick={discardEditor}>Discard</button>
+								<button class="btn primary" type="button" disabled={!formDirty || editorSaving} onclick={saveEditor}>
+									{editorSaving ? 'Saving…' : editor.index === null ? 'Add to draft' : 'Save Changes'}
 								</button>
 							</div>
 						</div>
