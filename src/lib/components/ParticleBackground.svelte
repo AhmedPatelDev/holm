@@ -28,6 +28,7 @@
 		oled: '#c084fc',
 		tokyo: '#7aa2f7',
 		emerald: '#10b981',
+		cyber: '#22d3ee',
 		dark: '#f5b942',
 		light: '#f5b942'
 	};

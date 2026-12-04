@@ -1,6 +1,9 @@
 // Apps module — builds the flat app catalog and setup guides from config data.
 // On the server, config is loaded from YAML. On the client, it's passed via page data.
 
+import { normalizeCardSize } from './cardSizes.js';
+import { normalizeAccentColor, normalizeIconStyle } from './cardPresentation.js';
+
 let warnedOnLegacyShape = false;
 
 // Accept both the new flat shape (apps: [{id, name, ...}]) and the legacy
@@ -70,6 +73,9 @@ export function buildAppsFromConfig(appsConfig) {
 		subtitle: item.setup_guide?.subtitle || null,
 		tags: Array.isArray(item.tags) ? item.tags : [],
 		healthCheck: item.healthCheck === true,
+		iconStyle: normalizeIconStyle(item.icon_style),
+		accentColor: normalizeAccentColor(item.accent_color),
+		cardSize: normalizeCardSize(item.card_size),
 		onClick: clickAction(item)
 	}));
 

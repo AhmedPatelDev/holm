@@ -6,6 +6,8 @@
 	import TagInput from '$lib/components/TagInput.svelte';
 	import { resolveIcon } from '$lib/apps.js';
 	import { healthCheckError } from '$lib/healthCheck.js';
+	import { CONFIG_CARD_SIZE_CHOICES, configCardSize } from '$lib/cardSizes.js';
+	import { normalizeAccentColor } from '$lib/cardPresentation.js';
 	import {
 		configToYaml,
 		flattenApps,
@@ -220,6 +222,9 @@
 			groups: Array.isArray(app.groups) ? [...app.groups] : [],
 			tags: Array.isArray(app.tags) ? [...app.tags] : [],
 			health_check: typeof app.health_check === 'string' ? app.health_check : '',
+			icon_style: app.icon_style === 'bare' ? 'bare' : 'boxed',
+			accent_color: typeof app.accent_color === 'string' ? app.accent_color : '',
+			card_size: configCardSize(app.card_size),
 			app_store: {
 				ios: typeof app.app_store?.ios === 'string' ? app.app_store.ios : '',
 				android: typeof app.app_store?.android === 'string' ? app.app_store.android : ''
@@ -274,6 +279,9 @@
 			groups: [],
 			tags: [],
 			health_check: '',
+			icon_style: 'boxed',
+			accent_color: '',
+			card_size: 'default',
 			app_store: { ios: '', android: '' },
 			browser_extension: ''
 		};
@@ -350,6 +358,16 @@
 			formError = `Health Check Target ${healthCheckProblem}.`;
 			return false;
 		}
+		const accentColor = form.accent_color.trim();
+		if (accentColor && !normalizeAccentColor(accentColor)) {
+			formError = 'Accent colour must be a hex value, colour name, or var(--token).';
+			return false;
+		}
+		const cardSizeValue = form.card_size || 'default';
+		if (!CONFIG_CARD_SIZE_CHOICES.some((choice) => choice.id === cardSizeValue)) {
+			formError = 'Card size must be default, small, module, medium, or wide.';
+			return false;
+		}
 		if (apps.some((app, index) => index !== editor.index && app.id === id)) {
 			formError = `Another app already uses the id "${id}".`;
 			return false;
@@ -382,6 +400,14 @@
 
 		if (healthCheck) app.health_check = healthCheck;
 		else delete app.health_check;
+
+		if (form.icon_style === 'bare') app.icon_style = 'bare';
+		else delete app.icon_style;
+		const normalizedAccent = accentColor ? normalizeAccentColor(accentColor) : null;
+		if (normalizedAccent) app.accent_color = normalizedAccent;
+		else delete app.accent_color;
+		if (cardSizeValue === 'default') delete app.card_size;
+		else app.card_size = cardSizeValue;
 
 		const store = { ...(original.app_store || {}) };
 		const ios = form.app_store.ios.trim();
@@ -887,6 +913,58 @@
 											placeholder="e.g. 10.0.0.4:8080, https://..., or docker://fail2ban"
 										/>
 										<span class="hint">Admin-only. Leave blank to disable. Accepts an IP, host:port, http(s) URL, or docker://container; checks run every 45s.</span>
+									</label>
+								</div>
+							</div>
+
+							<div class="group">
+								<div class="group-head">Card presentation</div>
+								<div class="form-grid">
+									<div class="field-block span-2">
+										<span class="field-title">Icon style</span>
+										<div class="segmented full" role="radiogroup" aria-label="Icon style">
+											<button
+												type="button"
+												role="radio"
+												aria-checked={editor.form.icon_style !== 'bare'}
+												class="segmented-item"
+												class:is-active={editor.form.icon_style !== 'bare'}
+												onclick={() => (editor.form.icon_style = 'boxed')}
+											>Boxed</button>
+											<button
+												type="button"
+												role="radio"
+												aria-checked={editor.form.icon_style === 'bare'}
+												class="segmented-item"
+												class:is-active={editor.form.icon_style === 'bare'}
+												onclick={() => (editor.form.icon_style = 'bare')}
+											>Bare</button>
+										</div>
+										<span class="hint">Boxed keeps the square icon tile; bare removes it.</span>
+									</div>
+									<label class="field-label span-2">
+										<span>Accent colour</span>
+										<div class="accent-field">
+											<input
+												class="field mono"
+												type="text"
+												bind:value={editor.form.accent_color}
+												placeholder="#a855f7 or purple"
+											/>
+											{#if normalizeAccentColor(editor.form.accent_color)}
+												<span class="accent-swatch" style={`--swatch: ${normalizeAccentColor(editor.form.accent_color)}`}></span>
+											{/if}
+										</div>
+										<span class="hint">Optional hex, colour name, or var(--token). Adds a subtle keyline to this card.</span>
+									</label>
+									<label class="field-label span-2">
+										<span>Card size</span>
+										<select class="field" bind:value={editor.form.card_size}>
+											{#each CONFIG_CARD_SIZE_CHOICES as option}
+												<option value={option.id}>{option.label}</option>
+											{/each}
+										</select>
+										<span class="hint">Default follows the category layout, then the global card size.</span>
 									</label>
 								</div>
 							</div>
@@ -1660,6 +1738,24 @@
 		background: var(--input-bg);
 		font-family: var(--font-mono, ui-monospace, monospace);
 		font-size: 0.94em;
+	}
+	.accent-field {
+		display: flex;
+		align-items: center;
+		gap: 0.45rem;
+	}
+	.accent-field .field {
+		flex: 1 1 auto;
+		min-width: 0;
+	}
+	.accent-swatch {
+		width: 1.15rem;
+		height: 1.15rem;
+		flex: 0 0 auto;
+		border-radius: 9999px;
+		border: 1px solid var(--glass-border);
+		background: var(--swatch);
+		box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18), 0 0 10px -3px var(--swatch);
 	}
 	.icon-row {
 		display: flex;

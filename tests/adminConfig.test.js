@@ -174,3 +174,38 @@ test('empty or non-mapping files are rejected clearly', () => {
 	assert.equal(list.ok, false);
 	assert.match(list.errors[0].message, /mapping of settings/);
 });
+
+test('card presentation fields and category layouts validate together', () => {
+	const valid = parseConfigText(`apps:
+  - id: photos
+    name: Photos
+    url: "https://photos.example.com"
+    icon_style: bare
+    accent_color: "#a855f7"
+    card_size: small
+category_layouts:
+  media: medium
+  work: module
+`);
+	assert.equal(valid.ok, true);
+	assert.deepEqual(valid.errors, []);
+
+	const invalid = parseConfigText(`apps:
+  - id: photos
+    name: Photos
+    url: "https://photos.example.com"
+    icon_style: rounded
+    accent_color: "red; background: url(x)"
+    card_size: huge
+category_layouts:
+  media: enormous
+`);
+	assert.equal(invalid.ok, false);
+	const messages = invalid.errors.map((err) => err.message).join('\n');
+	assert.match(messages, /icon_style must be boxed or bare/);
+	assert.match(messages, /accent_color must be a hex colour/);
+	assert.match(messages, /card_size must be default, small, module, medium, or wide/);
+	assert.match(messages, /category_layouts\."media" must be/);
+	const cardSizeError = invalid.errors.find((err) => err.message.includes('card_size'));
+	assert.match(cardSizeError.path, /\.card_size$/);
+});

@@ -2,12 +2,12 @@
 // rules run in the editor, in the API and in the unit tests.
 
 import { resolveIcon } from './apps.js';
+import { CARD_SIZES, DEFAULT_CARD_SIZE, effectiveCardSize } from './cardSizes.js';
+
+export { CARD_SIZES, DEFAULT_CARD_SIZE, effectiveCardSize };
 
 export const UNCATEGORIZED = 'Uncategorized';
 export const GENERAL = 'General';
-
-export const CARD_SIZES = ['compact', 'medium', 'wide'];
-export const DEFAULT_CARD_SIZE = 'medium';
 
 export const MAX_TITLE = 120;
 export const MAX_SUBTITLE = 240;
@@ -80,14 +80,6 @@ export function validateBookmark(input = {}) {
 			size
 		}
 	};
-}
-
-/**
- * The per-item override, or the global card size. Both tabs share the global
- * setting; a bookmark can opt into its own size.
- */
-export function effectiveCardSize(itemSize, globalSize) {
-	return CARD_SIZES.includes(itemSize) ? itemSize : CARD_SIZES.includes(globalSize) ? globalSize : DEFAULT_CARD_SIZE;
 }
 
 /**

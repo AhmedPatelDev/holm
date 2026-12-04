@@ -19,7 +19,7 @@
 		try {
 			const p = JSON.parse(localStorage.getItem('holm_prefs'));
 			const t = p?.theme || localStorage.getItem('holm_theme');
-			const dark = ['dark', 'obsidian', 'amethyst', 'oled', 'tokyo', 'emerald'];
+			const dark = ['dark', 'obsidian', 'amethyst', 'oled', 'tokyo', 'emerald', 'cyber'];
 			if (t === 'light') document.body.classList.add('theme-light');
 			else if (dark.includes(t)) {
 				document.body.classList.add('theme-dark');

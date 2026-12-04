@@ -29,6 +29,8 @@ import { themeBackgroundError } from '../themeBackground.js';
 import { wallpapersError } from './wallpapers.js';
 import { healthError } from './health/config.js';
 import { healthCheckAppsError } from '../healthCheck.js';
+import { presentationAppsError } from '../cardPresentation.js';
+import { categoryLayoutsError } from '../categoryLayouts.js';
 
 const READ_ONLY_HINT = (path) =>
 	`config.yml is read-only at ${path}. The editor can read it, but saving is disabled. ` +
@@ -103,9 +105,11 @@ function loaderError(config, raw) {
 		themeBackgroundError(config.branding) ||
 		wallpapersError(config.wallpapers) ||
 		healthError(config, apps) ||
-		healthCheckAppsError(apps);
+		healthCheckAppsError(apps) ||
+		presentationAppsError(apps) ||
+		categoryLayoutsError(config.category_layouts);
 	if (!invalid) return [];
-	const key = String(invalid).match(/^(search|branding|wallpapers|health|apps)\b/)?.[1];
+	const key = String(invalid).match(/^(search|branding|wallpapers|health|apps|category_layouts)\b/)?.[1];
 	return [{ message: invalid, line: key ? topLevelLine(raw, key) : undefined }];
 }
 

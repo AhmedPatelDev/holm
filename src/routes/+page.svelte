@@ -127,7 +127,7 @@
 		CONTAINER_WIDTHS[viewPrefs.containerWidth] || CONTAINER_WIDTHS.wide
 	);
 	// Built-in palettes that ride on .theme-dark; app.css has a block each.
-	const NAMED_THEMES = ['obsidian', 'amethyst', 'oled', 'tokyo', 'emerald'];
+	const NAMED_THEMES = ['obsidian', 'amethyst', 'oled', 'tokyo', 'emerald', 'cyber'];
 	$effect(() => {
 		if (!browser) return;
 		// Dark themes share .theme-dark for every dark-theme rule; the named

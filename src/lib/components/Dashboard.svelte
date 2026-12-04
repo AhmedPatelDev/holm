@@ -112,12 +112,20 @@
 	const adminEnabled = $derived(siteConfig?.admin?.enabled === true);
 	const enabledWidgets = $derived(new Set($prefs.enabledWidgets || ['weather', 'search']));
 	const systemStatsEnabled = $derived(adminEnabled && enabledWidgets.has('systemStats'));
+	const inlineHealthLabels = $derived(adminEnabled && $prefs.inlineHealthLabels === true);
+	const categoryCardSizes = $derived($prefs.categoryCardSizes || {});
+	const categoryLayoutDefaults = $derived(siteConfig?.category_layouts || {});
 
-	function sizeOf(item) {
-		return effectiveCardSize(item?.size, cardSize);
+	function categorySize(name) {
+		const key = String(name || '');
+		return categoryCardSizes[key] || categoryLayoutDefaults[key] || null;
 	}
-	function portalSizeOf(app) {
-		return effectiveCardSize(($prefs.portalCardSizes || {})[app.id], cardSize);
+	function sizeOf(item, categoryName = '') {
+		return effectiveCardSize(item?.size, cardSize, categorySize(categoryName));
+	}
+	function portalSizeOf(app, categoryName = '') {
+		const userSize = ($prefs.portalCardSizes || {})[app.id];
+		return effectiveCardSize(userSize || app.cardSize, cardSize, categorySize(categoryName));
 	}
 
 	// ── Bookmarks ───────────────────────────────────────────────────────────
@@ -429,7 +437,7 @@
 	}
 
 	function cyclePortalSize(app) {
-		const order = ['', 'compact', 'medium', 'wide'];
+		const order = ['', 'compact', 'module', 'medium', 'wide'];
 		const current = ($prefs.portalCardSizes || {})[app.id] || '';
 		const next = order[(order.indexOf(current) + 1) % order.length];
 		const map = { ...($prefs.portalCardSizes || {}) };
@@ -440,7 +448,7 @@
 
 	function portalSizeLabel(app) {
 		const own = ($prefs.portalCardSizes || {})[app.id];
-		return own ? own[0].toUpperCase() : 'A';
+		return { compact: 'S', module: 'C', medium: 'M', wide: 'W' }[own] || 'A';
 	}
 
 	// ── Portal links, menus and health ──────────────────────────────────────
@@ -567,6 +575,17 @@
 			return Number.isFinite(status?.latency) ? `Online (${status.latency}ms)` : 'Online';
 		}
 		return 'Offline';
+	}
+
+	function pingInlineLabel(app) {
+		const state = pingState(app);
+		if (!state) return '';
+		if (state === 'pending') return 'PENDING';
+		if (state === 'online') {
+			const latency = healthChecks[app.id]?.latency;
+			return Number.isFinite(latency) ? `ONLINE ${Math.round(latency)}MS` : 'ONLINE';
+		}
+		return 'OFFLINE';
 	}
 
 	// ── Search ──────────────────────────────────────────────────────────────
@@ -710,6 +729,7 @@
 		{/if}
 
 		{#each groups as group (group.key)}
+			{@const groupCardSize = categorySize(group.name) || cardSize}
 			<section
 				class="category-section"
 				aria-label={group.label}
@@ -726,9 +746,9 @@
 						</div>
 					{/if}
 				</div>
-				<div class="card-grid size-{cardSize} width-{containerWidth}">
+				<div class="card-grid size-{groupCardSize} width-{containerWidth}">
 					{#each group.items as app (app.id)}
-						{@const size = portalSizeOf(app)}
+						{@const size = portalSizeOf(app, group.name)}
 						{@const healthEntry = healthLine(app, health[app.id], healthNow)}
 						{@const ping = pingState(app)}
 						<div
@@ -744,6 +764,10 @@
 								class="dash-card card-{size}"
 								class:health-faded={health[app.id]?.state === 'down'}
 								class:has-ping={!!ping && !editMode}
+								class:has-health-label={!!ping && inlineHealthLabels && !editMode}
+								class:icon-bare={app.iconStyle === 'bare'}
+								class:has-accent={!!app.accentColor}
+								style={app.accentColor ? `--card-accent: ${app.accentColor}` : undefined}
 								href={editMode ? undefined : app.url}
 								target={editMode ? undefined : openInNewTab ? '_blank' : undefined}
 								rel={editMode ? undefined : openInNewTab ? 'noopener noreferrer' : undefined}
@@ -752,7 +776,7 @@
 								onclick={(e) => onPortalClick(e, app)}
 								oncontextmenu={editMode ? undefined : (e) => showContext(app, e)}
 							>
-								<span class="dash-icon" style={iconStyle === 'colored' && size !== 'medium' ? getBrandBgStyle(app.icon) : ''}>
+								<span class="dash-icon" style={iconStyle === 'colored' && size !== 'medium' && app.iconStyle !== 'bare' ? getBrandBgStyle(app.icon) : ''}>
 									<AppIcon icon={app.icon} name={app.name} size={size === 'medium' ? 'w-7 h-7' : 'w-6 h-6'} {iconStyle} />
 									{#if healthEntry}
 										<span class="health-dot health-{healthEntry.tone}" aria-hidden="true"></span>
@@ -771,6 +795,11 @@
 										aria-label={pingTitle(app)}
 										role="img"
 									></span>
+								{/if}
+								{#if ping && inlineHealthLabels && !editMode}
+									<span class="inline-health-label inline-health-{ping}" title={pingTitle(app)} aria-hidden="true">
+										{pingInlineLabel(app)}
+									</span>
 								{/if}
 							</a>
 							{#if editMode}
@@ -805,6 +834,7 @@
 		{/if}
 
 		{#each visibleBookmarkGroups as group (group.key)}
+			{@const groupCardSize = categorySize(group.name) || cardSize}
 			<section
 				class="category-section"
 				aria-label={group.label}
@@ -846,9 +876,9 @@
 				{#if group.items.length === 0}
 					<div class="category-empty">Drop a bookmark here</div>
 				{:else}
-					<div class="card-grid size-{cardSize} width-{containerWidth}">
+					<div class="card-grid size-{groupCardSize} width-{containerWidth}">
 						{#each group.items as bookmark (bookmark.id)}
-							{@const size = sizeOf(bookmark)}
+							{@const size = sizeOf(bookmark, group.name)}
 							<div
 								class="card-wrap span-{size}"
 								role="group"
@@ -1185,6 +1215,9 @@
 	.card-grid.size-compact {
 		grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
 	}
+	.card-grid.size-module {
+		grid-template-columns: repeat(auto-fill, minmax(116px, 1fr));
+	}
 	.card-grid.size-medium {
 		grid-template-columns: 1fr;
 	}
@@ -1294,6 +1327,38 @@
 		font-size: 0.68rem;
 		text-align: center;
 	}
+	/* Compact Module: a vertical tile with a centred icon and one truncated
+	   description line, distinct from the smaller icon-only Small card. */
+	.dash-card.card-module {
+		flex-direction: column;
+		justify-content: center;
+		text-align: center;
+		gap: 0.3rem;
+		padding: 0.7rem 0.45rem;
+		min-height: 106px;
+	}
+	.dash-card.card-module .dash-text {
+		width: 100%;
+		align-items: center;
+	}
+	.dash-card.card-module .dash-title {
+		width: 100%;
+		font-size: 0.7rem;
+		text-align: center;
+	}
+	.dash-card.card-module .dash-sub,
+	.dash-card.card-module .dash-sub.is-description {
+		display: block;
+		width: 100%;
+		-webkit-line-clamp: unset;
+		line-clamp: unset;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		font-size: 0.62rem;
+		line-height: 1.3;
+		text-align: center;
+	}
 	.dash-card.card-wide {
 		gap: 0.95rem;
 		padding: 0.85rem 0.95rem;
@@ -1321,6 +1386,10 @@
 		max-height: 24px;
 		object-fit: contain;
 	}
+	/* Bare icons keep their footprint but drop the surrounding tile. */
+	.dash-card.icon-bare .dash-icon {
+		background: transparent;
+	}
 	.dash-card.card-wide .dash-icon :global(img) {
 		max-width: 30px;
 		max-height: 30px;
@@ -1337,7 +1406,8 @@
 	.dash-card.has-ping .dash-text {
 		padding-right: 1.1rem;
 	}
-	.dash-card.card-compact.has-ping .dash-text {
+	.dash-card.card-compact.has-ping .dash-text,
+	.dash-card.card-module.has-ping .dash-text {
 		padding-right: 0;
 	}
 	.dash-title {
@@ -1372,6 +1442,46 @@
 	}
 	.ping-badge.ping-pending {
 		background: #64748b;
+	}
+	/* Optional per-item accent: a soft border trim and a top keyline. */
+	.dash-card.has-accent {
+		border-color: color-mix(in srgb, var(--card-accent) 40%, transparent);
+	}
+	.dash-card.has-accent::before {
+		content: '';
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		height: 2px;
+		background: var(--card-accent);
+		opacity: 0.85;
+		pointer-events: none;
+	}
+	/* Admin-only micro-label, bottom-right, only when the option is on. */
+	.inline-health-label {
+		position: absolute;
+		right: 0.45rem;
+		bottom: 2px;
+		z-index: 1;
+		font-family: var(--font-mono, ui-monospace, monospace);
+		font-size: 9px;
+		line-height: 1;
+		font-weight: 600;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+		pointer-events: none;
+		white-space: nowrap;
+		text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+	}
+	.inline-health-online {
+		color: #34d399;
+	}
+	.inline-health-offline {
+		color: #f87171;
+	}
+	.inline-health-pending {
+		color: #94a3b8;
 	}
 	.system-stats-row {
 		display: flex;

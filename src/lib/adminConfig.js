@@ -6,6 +6,9 @@
 
 import yaml from 'js-yaml';
 import { healthCheckError } from './healthCheck.js';
+import { CONFIG_CARD_SIZE_CHOICES, normalizeCardSize } from './cardSizes.js';
+import { ICON_STYLES, normalizeAccentColor } from './cardPresentation.js';
+import { categoryLayoutsError } from './categoryLayouts.js';
 
 const isMapping = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
 const isText = (value) => typeof value === 'string';
@@ -261,6 +264,40 @@ export function validateConfigObject(config, raw = '') {
 						);
 					}
 				}
+				if (app.icon_style !== undefined && !ICON_STYLES.includes(app.icon_style)) {
+					errors.push(
+						error(`${label}: icon_style must be boxed or bare.`, raw, {
+							path: `${label}.icon_style`,
+							appIndex,
+							field: 'icon_style'
+						})
+					);
+				}
+				if (app.accent_color !== undefined && !normalizeAccentColor(app.accent_color)) {
+					errors.push(
+						error(`${label}: accent_color must be a hex colour, colour name, or var(--token).`, raw, {
+							path: `${label}.accent_color`,
+							appIndex,
+							field: 'accent_color'
+						})
+					);
+				}
+				if (app.card_size !== undefined) {
+					const size = String(app.card_size ?? '').trim().toLowerCase();
+					const valid =
+						size === 'default' ||
+						CONFIG_CARD_SIZE_CHOICES.some((choice) => choice.id === size) ||
+						normalizeCardSize(size) !== null;
+					if (!valid) {
+						errors.push(
+							error(`${label}: card_size must be default, small, module, medium, or wide.`, raw, {
+								path: `${label}.card_size`,
+								appIndex,
+								field: 'card_size'
+							})
+						);
+					}
+				}
 				if (app.icon !== undefined && !isText(app.icon) && !isMapping(app.icon)) {
 					errors.push(
 						error(`${label}: icon must be a di:/si: icon, a URL, or a {colored, mono} mapping.`, raw, {
@@ -271,6 +308,15 @@ export function validateConfigObject(config, raw = '') {
 					);
 				}
 			});
+		}
+	}
+
+	if (config.category_layouts !== undefined) {
+		const problem = categoryLayoutsError(config.category_layouts);
+		if (problem) {
+			errors.push(
+				error(problem, raw, { topKey: 'category_layouts', path: 'category_layouts' })
+			);
 		}
 	}
 

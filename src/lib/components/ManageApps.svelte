@@ -15,7 +15,8 @@
 	import { SEARCH_ON_FOCUS, searchOnFocus } from '$lib/searchOnFocus.js';
 	import { SEARCH_TRANSPARENCY, SEARCH_HINTS, searchTransparency, searchHints } from '$lib/searchLook.js';
 	import { SEARCH_ENGINES, effectiveSearchEngine } from '$lib/searchEngine.js';
-	import { DEFAULT_CARD_SIZE } from '$lib/bookmarks.js';
+	import { DEFAULT_CARD_SIZE, portalCategory } from '$lib/bookmarks.js';
+	import { CARD_SIZE_CHOICES } from '$lib/cardSizes.js';
 	import ConfigManager from '$lib/components/ConfigManager.svelte';
 
 	const siteConfig = getContext('config');
@@ -62,6 +63,9 @@
 	let searchEngineName = $state($prefs.searchEngineName || '');
 	let searchEngineIcon = $state($prefs.searchEngineIcon || '');
 	let cardSize = $state($prefs.cardSize || DEFAULT_CARD_SIZE);
+	let categoryCardSizes = $state({ ...($prefs.categoryCardSizes || {}) });
+	let inlineHealthLabels = $state($prefs.inlineHealthLabels === true);
+	let telemetryMode = $state($prefs.telemetryMode === 'meters' ? 'meters' : 'numbers');
 	let containerWidth = $state($prefs.containerWidth || 'wide');
 	let textScale = $state($prefs.textScale ?? 100);
 	let particlesEnabled = $state($prefs.particlesEnabled === true);
@@ -71,6 +75,22 @@
 	const WALLPAPERS_PER_PAGE = 12;
 	const wallpaperCount = siteConfig?.wallpapers?.count || 0;
 	const totalPages = Math.max(1, Math.ceil(wallpaperCount / WALLPAPERS_PER_PAGE));
+
+	// Categories currently visible on Portal, plus any server-side defaults,
+	// so every detected tag gets a layout row.
+	const detectedCategories = $derived.by(() => {
+		const names = new Set();
+		const overrides = $prefs.portalAppCategories || {};
+		for (const app of catalogApps) names.add(portalCategory(app, overrides));
+		for (const name of Object.keys(siteConfig?.category_layouts || {})) {
+			if (String(name).trim()) names.add(String(name).trim());
+		}
+		return [...names].filter(Boolean).sort((a, b) => {
+			if (a === 'General') return 1;
+			if (b === 'General') return -1;
+			return a.localeCompare(b);
+		});
+	});
 
 	let prevOpen = false;
 
@@ -88,6 +108,9 @@
 		searchEngineName = $prefs.searchEngineName || '';
 		searchEngineIcon = $prefs.searchEngineIcon || '';
 		cardSize = $prefs.cardSize || DEFAULT_CARD_SIZE;
+		categoryCardSizes = { ...($prefs.categoryCardSizes || {}) };
+		inlineHealthLabels = $prefs.inlineHealthLabels === true;
+		telemetryMode = $prefs.telemetryMode === 'meters' ? 'meters' : 'numbers';
 		containerWidth = $prefs.containerWidth || 'wide';
 		textScale = $prefs.textScale ?? 100;
 		particlesEnabled = $prefs.particlesEnabled === true;
@@ -214,6 +237,24 @@
 		prefs.update(p => ({ ...p, cardSize: size }));
 	}
 
+	function setCategoryCardSize(name, value) {
+		const map = { ...categoryCardSizes };
+		if (value) map[name] = value;
+		else delete map[name];
+		categoryCardSizes = map;
+		prefs.update(p => ({ ...p, categoryCardSizes: map }));
+	}
+
+	function toggleInlineHealthLabels() {
+		inlineHealthLabels = !inlineHealthLabels;
+		prefs.update(p => ({ ...p, inlineHealthLabels }));
+	}
+
+	function setTelemetryMode(mode) {
+		telemetryMode = mode === 'meters' ? 'meters' : 'numbers';
+		prefs.update(p => ({ ...p, telemetryMode }));
+	}
+
 	function setContainerWidth(width) {
 		containerWidth = width;
 		prefs.update(p => ({ ...p, containerWidth: width }));
@@ -296,7 +337,7 @@
 
 	// Reset puts this panel back to its defaults: bookmarks (customApps) and
 	// the tile layout are left alone. The button offers Undo for a few seconds.
-	const RESET_KEYS = ['visibleApps', 'iconStyle', 'theme', 'glass', 'wallpaperEnabled', 'wallpaperId', 'openInNewTab', 'defaultLandingTab', 'searchEngine', 'searchEngineUrl', 'searchEngineParam', 'searchEngineName', 'searchEngineIcon', 'cardSize', 'containerWidth', 'textScale', 'particlesEnabled', 'particlesStyle', 'particlesInteractive'];
+	const RESET_KEYS = ['visibleApps', 'iconStyle', 'theme', 'glass', 'wallpaperEnabled', 'wallpaperId', 'openInNewTab', 'defaultLandingTab', 'searchEngine', 'searchEngineUrl', 'searchEngineParam', 'searchEngineName', 'searchEngineIcon', 'cardSize', 'categoryCardSizes', 'inlineHealthLabels', 'telemetryMode', 'containerWidth', 'textScale', 'particlesEnabled', 'particlesStyle', 'particlesInteractive'];
 	let resetUndo = $state(null);
 	let resetUndoTimer;
 
@@ -304,7 +345,7 @@
 		resetUndo = Object.fromEntries(RESET_KEYS.map((k) => [k, $prefs[k]]));
 		clearTimeout(resetUndoTimer);
 		resetUndoTimer = setTimeout(() => (resetUndo = null), 8000);
-		prefs.update(p => ({ ...p, visibleApps: null, iconStyle: 'colored', theme: 'auto', glass: 'frosted', wallpaperEnabled: true, wallpaperId: null, openInNewTab: false, defaultLandingTab: 'last', searchEngine: 'default', searchEngineUrl: '', searchEngineParam: 'q', searchEngineName: '', searchEngineIcon: '', cardSize: DEFAULT_CARD_SIZE, containerWidth: 'wide', textScale: 100, particlesEnabled: false, particlesStyle: 'constellation', particlesInteractive: true }));
+		prefs.update(p => ({ ...p, visibleApps: null, iconStyle: 'colored', theme: 'auto', glass: 'frosted', wallpaperEnabled: true, wallpaperId: null, openInNewTab: false, defaultLandingTab: 'last', searchEngine: 'default', searchEngineUrl: '', searchEngineParam: 'q', searchEngineName: '', searchEngineIcon: '', cardSize: DEFAULT_CARD_SIZE, categoryCardSizes: {}, inlineHealthLabels: false, telemetryMode: 'numbers', containerWidth: 'wide', textScale: 100, particlesEnabled: false, particlesStyle: 'constellation', particlesInteractive: true }));
 		loadFromPrefs();
 	}
 
@@ -324,7 +365,7 @@
 	];
 
 	const cardSizes = [
-		{ id: 'compact', label: 'Compact' },
+		{ id: 'compact', label: 'Small' },
 		{ id: 'medium', label: 'Medium' },
 		{ id: 'wide', label: 'Wide' }
 	];
@@ -356,7 +397,8 @@
 		{ id: 'amethyst', label: 'Amethyst', dot: '#a855f7' },
 		{ id: 'oled', label: 'OLED Velvet', dot: '#c084fc' },
 		{ id: 'tokyo', label: 'Tokyo Night', dot: '#7aa2f7' },
-		{ id: 'emerald', label: 'Emerald Noir', dot: '#10b981' }
+		{ id: 'emerald', label: 'Emerald Noir', dot: '#10b981' },
+		{ id: 'cyber', label: 'Cyber-Glass', dot: 'conic-gradient(from 200deg, #22d3ee, #a855f7, #22d3ee)' }
 	];
 
 	const particleStyles = [
@@ -693,7 +735,7 @@
 						<div class="setting-row">
 							<div class="setting-copy">
 								<div class="setting-name">Card size</div>
-								<div class="setting-hint">Compact icons, standard cards, or wide cards with descriptions.</div>
+								<div class="setting-hint">Small icons, standard cards, or wide cards with descriptions.</div>
 							</div>
 							<div class="setting-control wrap">
 								<div class="segmented" role="radiogroup" aria-label="Card size">
@@ -758,6 +800,59 @@
 							</div>
 						</div>
 					</section>
+
+					<section class="settings-section">
+						<div class="settings-section-head">Category layouts</div>
+						<div class="setting-subblock flush">
+							{#if detectedCategories.length === 0}
+								<div class="setting-hint">Add tags to your apps to give each category its own card layout.</div>
+							{:else}
+								<div class="category-layout-list">
+									{#each detectedCategories as name (name)}
+										<label class="category-layout-row">
+											<span class="category-layout-name" title={name}>{name}</span>
+											<select
+												class="category-layout-select"
+												value={categoryCardSizes[name] || ''}
+												onchange={(e) => setCategoryCardSize(name, e.currentTarget.value)}
+												aria-label={`Card layout for ${name}`}
+											>
+												{#each CARD_SIZE_CHOICES as option}
+													<option value={option.id}>{option.label}</option>
+												{/each}
+											</select>
+										</label>
+									{/each}
+								</div>
+							{/if}
+							<div class="setting-hint category-layout-note">Default follows the server's category layout, then the global card size.</div>
+						</div>
+					</section>
+
+					{#if adminEnabled}
+						<section class="settings-section">
+							<div class="settings-section-head">Health labels</div>
+							<div class="setting-row">
+								<div class="setting-copy">
+									<div class="setting-name">Show inline health labels</div>
+									<div class="setting-hint">Adds a compact status and latency label to cards with an admin health check.</div>
+								</div>
+								<div class="setting-control">
+									<button
+										class="bg-transparent border-none cursor-pointer p-0"
+										role="switch"
+										aria-checked={inlineHealthLabels}
+										aria-label="Show inline health labels"
+										onclick={toggleInlineHealthLabels}
+									>
+										<div class="w-9 h-5 rounded-full transition-colors duration-200 relative shrink-0 {inlineHealthLabels ? 'bg-surface-toggle-on' : 'bg-surface-toggle-off'}">
+											<div class="absolute top-0.5 w-4 h-4 rounded-full bg-surface-toggle-knob shadow transition-transform duration-200 {inlineHealthLabels ? 'translate-x-4' : 'translate-x-0.5'}"></div>
+										</div>
+									</button>
+								</div>
+							</div>
+						</section>
+					{/if}
 
 					<section class="settings-section">
 						<div class="settings-section-head">Ambience</div>
@@ -939,6 +1034,28 @@
 									{#each widget.settings as setting}
 										<UnitPicker {...setting} inline />
 									{/each}
+								</div>
+							{/if}
+							{#if widget.id === 'systemStats' && on}
+								<div class="setting-subblock tight">
+									<div class="segmented" role="radiogroup" aria-label="Telemetry display">
+										<button
+											type="button"
+											role="radio"
+											aria-checked={telemetryMode === 'numbers'}
+											class="segmented-item"
+											class:is-active={telemetryMode === 'numbers'}
+											onclick={() => setTelemetryMode('numbers')}
+										>Percentages &amp; Values</button>
+										<button
+											type="button"
+											role="radio"
+											aria-checked={telemetryMode === 'meters'}
+											class="segmented-item"
+											class:is-active={telemetryMode === 'meters'}
+											onclick={() => setTelemetryMode('meters')}
+										>Meters &amp; Sparklines</button>
+									</div>
 								</div>
 							{/if}
 						{/each}
@@ -1176,6 +1293,56 @@
 		gap: 0.5rem;
 		padding: 0.55rem 0.75rem;
 		margin: 0 0 0.3rem;
+	}
+	.category-layout-list {
+		display: flex;
+		flex-direction: column;
+	}
+	.category-layout-row {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		align-items: center;
+		gap: 1rem;
+		padding: 0.5rem 0.15rem;
+		border-top: 1px solid var(--glass-border);
+	}
+	.category-layout-row:first-child {
+		border-top: none;
+	}
+	.category-layout-name {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		color: var(--text);
+		font-size: 0.76rem;
+	}
+	.category-layout-select {
+		min-width: 8.5rem;
+		padding: 0.3rem 0.5rem;
+		border: 1px solid var(--glass-border);
+		border-radius: 8px;
+		background: var(--input-bg);
+		color: var(--text);
+		font-family: inherit;
+		font-size: 0.7rem;
+		outline: none;
+		cursor: pointer;
+	}
+	.category-layout-select:focus {
+		border-color: var(--pill-border);
+	}
+	.category-layout-note {
+		margin-top: 0.55rem;
+	}
+	.setting-subblock.tight .segmented {
+		display: flex;
+		width: 100%;
+	}
+	.setting-subblock.tight .segmented-item {
+		flex: 1 1 0;
+		font-size: 0.7rem;
+		padding-inline: 0.45rem;
 	}
 	.widget-icon {
 		display: inline-flex;

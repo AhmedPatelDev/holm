@@ -65,3 +65,32 @@ test('the startup check names unknown values and a getting_started with nothing 
 	assert.match(warnings[0], /apps\.typo\.on_click "guide" is not one of open, getting_started, menu/);
 	assert.match(warnings[1], /apps\.empty\.on_click is getting_started but the app has no setup_guide/);
 });
+
+test('card presentation fields map from config with clean defaults', () => {
+	const { apps } = buildAppsFromConfig([
+		{
+			id: 'photos',
+			name: 'Photos',
+			url: 'https://photos.example.com',
+			icon_style: 'bare',
+			accent_color: '#a855f7',
+			card_size: 'small'
+		},
+		{
+			id: 'cloud',
+			name: 'Cloud',
+			url: 'https://cloud.example.com',
+			card_size: 'module'
+		},
+		{ id: 'plain', name: 'Plain', url: 'https://plain.example.com' }
+	]);
+	assert.equal(apps[0].iconStyle, 'bare');
+	assert.equal(apps[0].accentColor, '#a855f7');
+	assert.equal(apps[0].cardSize, 'compact');
+	assert.equal(apps[1].iconStyle, 'boxed');
+	assert.equal(apps[1].accentColor, null);
+	assert.equal(apps[1].cardSize, 'module');
+	assert.equal(apps[2].iconStyle, 'boxed');
+	assert.equal(apps[2].accentColor, null);
+	assert.equal(apps[2].cardSize, null);
+});

@@ -112,6 +112,10 @@ customization:
 #   description     Optional short summary shown under the card title on Portal and
 #                   Services. Long text wraps and clamps so card rows stay aligned; when
 #                   omitted, the app's host is shown instead.
+#   icon_style      Optional: boxed (default) keeps the square icon tile; bare removes it.
+#   accent_color    Optional hex, colour name, or var(--token); adds a subtle keyline.
+#   card_size       Optional per-item layout: default, small, module, medium, or wide.
+#                   Default follows the category layout, then the global card size.
 #   app_store       Optional: { ios, android } links for onboarding.
 #   browser_extension  Optional URL for onboarding.
 #   on_click        What a plain click on the tile does: open (default), getting_started
@@ -162,6 +166,9 @@ apps:
     default_visible: true
     # health: nextcloud                 # a monitor in health.source, by its tag or name
     # health_check: "10.0.0.4:8080"     # admin-only TCP reachability wedge
+    # icon_style: bare                  # drop the square icon tile
+    # accent_color: "#a855f7"           # optional top keyline / border trim
+    # card_size: medium                 # per-item override
     tags: ["productivity", "selfhosted"]
     app_store:
       ios: "https://apps.apple.com/app/nextcloud/id1125420102"
@@ -205,6 +212,15 @@ apps:
     groups: ["admins"]                        # e.g. "lldap_admin" for LLDAP, "authentik Admins" for Authentik
     default_visible: true
     tags: ["admin"]
+
+# ── Category Layouts ────────────────────────────────────────
+# Optional default card layout per Portal category (the app's first tag).
+# Each person can override these in Configure → Appearance. Values:
+# default, small, module, medium, wide.
+# category_layouts:
+#   media: medium
+#   productivity: module
+#   infrastructure: wide
 
 # ── Search Bar ──────────────────────────────────────────────
 # The fallback web search provider. Shows in the unified search dropdown as

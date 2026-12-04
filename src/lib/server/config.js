@@ -13,6 +13,8 @@ import { themeBackgroundError } from '../themeBackground.js';
 import { wallpapersError, wallpaperCount, wallpaperVersion, hasResizer } from './wallpapers.js';
 import { healthError, healthSource, appHealth } from './health/config.js';
 import { healthCheckAppsError } from '../healthCheck.js';
+import { presentationAppsError } from '../cardPresentation.js';
+import { categoryLayoutsError, normalizeCategoryLayouts } from '../categoryLayouts.js';
 
 let _config = null;
 
@@ -48,7 +50,7 @@ function loadConfig() {
 		throw new Error(`${configPath} must be a YAML mapping of settings`);
 	}
 	const config = substituteEnvVars(parsed);
-	const invalid = searchOnFocusError(config.search) || searchLookError(config.search) || themeBackgroundError(config.branding) || wallpapersError(config.wallpapers) || healthError(config, flatApps(config.apps)) || healthCheckAppsError(flatApps(config.apps));
+	const invalid = searchOnFocusError(config.search) || searchLookError(config.search) || themeBackgroundError(config.branding) || wallpapersError(config.wallpapers) || healthError(config, flatApps(config.apps)) || healthCheckAppsError(flatApps(config.apps)) || presentationAppsError(flatApps(config.apps)) || categoryLayoutsError(config.category_layouts);
 	if (invalid) throw new Error(`Invalid setting in ${configPath}: ${invalid}`);
 	_config = config;
 	return _config;
@@ -233,6 +235,9 @@ export async function getClientConfig({ authenticated = true, user = null } = {}
 			...app,
 			...(admin && health_check ? { healthCheck: true } : {})
 		})),
+		// Optional server defaults for per-category card layouts. A person's
+		// Configure → Appearance choice overrides these.
+		category_layouts: normalizeCategoryLayouts(config.category_layouts),
 		// Whether any of them has a check, so Configure offers the switch.
 		health: { enabled: visibleApps.some((app) => appHealth(app, healthSource(config))) },
 		customization: { enabled: config.customization?.enabled ?? false },
