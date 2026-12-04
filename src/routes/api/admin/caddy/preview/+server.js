@@ -3,7 +3,8 @@ import { isAdmin } from '$lib/server/appAccess.js';
 import { getSessionUser } from '$lib/server/session.js';
 import { getAppsConfig } from '$lib/server/config.js';
 import { getCaddySettings, isDatabaseEnabled, listCaddyRoutes } from '$lib/server/db.js';
-import { compileCaddyfile, parseSnippets, validateRoutes } from '$lib/caddy.js';
+import { compileCaddyfile } from '$lib/caddy.js';
+import { readOrSeedBaseCaddyfile } from '$lib/server/caddy/service.js';
 
 function gate({ cookies, url }) {
 	const user = getSessionUser(cookies, url);
@@ -25,29 +26,29 @@ export async function POST(event) {
 
 	const database = await isDatabaseEnabled();
 	const saved = database ? await getCaddySettings() : null;
-	const baseCaddyfile =
-		typeof body?.baseCaddyfile === 'string' ? body.baseCaddyfile : saved?.baseCaddyfile || '';
+
+	let baseCaddyfile;
+	if (typeof body?.baseCaddyfile === 'string') {
+		baseCaddyfile = body.baseCaddyfile;
+	} else {
+		const loaded = readOrSeedBaseCaddyfile(saved?.caddyfilePath);
+		baseCaddyfile = loaded.ok ? loaded.content : '';
+	}
+
+	const appOrder = getAppsConfig().filter((app) => app?.id).map((app) => app.id);
+	const validIds = new Set(appOrder);
 	const routes = Array.isArray(body?.routes)
 		? body.routes
 		: database
-			? await listCaddyRoutes()
+			? (await listCaddyRoutes()).filter((route) => validIds.has(route.appId))
 			: [];
 
-	const appNamesById = {};
-	for (const app of getAppsConfig()) {
-		if (app?.id) appNamesById[app.id] = app.name || app.id;
-	}
-
-	const snippets = parseSnippets(baseCaddyfile);
-	const routeErrors = validateRoutes(routes, snippets, { appNamesById });
-	const compiled = compileCaddyfile(baseCaddyfile, routes, snippets);
+	const compiled = compileCaddyfile(baseCaddyfile, routes, { appOrder });
 
 	return json(
 		{
-			ok: routeErrors.length === 0,
-			compiled,
-			snippets,
-			routeErrors
+			ok: true,
+			compiled
 		},
 		{ headers: { 'cache-control': 'no-store' } }
 	);

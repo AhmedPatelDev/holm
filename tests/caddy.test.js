@@ -1,5 +1,5 @@
-// Unit tests for Caddyfile snippet introspection, route compilation,
-// error parsing, Admin API client, and the validate → backup → write → reload pipeline.
+// Unit tests for disk-backed Caddyfile.base management, raw per-app block
+// compilation, zero-ghost-route reloads, error parsing, and Admin API client.
 // Run: npm test
 
 import { test } from 'node:test';
@@ -12,15 +12,8 @@ import { tmpdir } from 'node:os';
 import {
 	MANAGED_ROUTES_SEPARATOR,
 	compileCaddyfile,
-	effectiveUseReverseProxy,
-	formatSnippetSignature,
 	parseCaddyErrors,
-	parseSnippets,
-	renderRouteBlock,
-	stripManagedRoutesSection,
-	suggestDomainFromUrl,
-	suggestUpstreamFromApp,
-	validateRoutes
+	stripManagedRoutesSection
 } from '../src/lib/caddy.js';
 import {
 	caddyAdapt,
@@ -30,44 +23,16 @@ import {
 } from '../src/lib/server/caddy/client.js';
 import {
 	compileAndDeployCaddyfile,
-	importExistingCaddyfile
+	readOrSeedBaseCaddyfile,
+	resolveBaseCaddyfilePath
 } from '../src/lib/server/caddy/service.js';
 
 const SAMPLE_BASE = `{
-	email admin@example.com
-}
-
-(logging) {
-	log {
-		output stdout
-	}
-}
-
-(authelia) {
-	forward_auth authelia:9091 {
-		uri /api/authz/forward-auth
-	}
-}
-
-(proxy) {
-	reverse_proxy {args[0]}
+	admin 0.0.0.0:2019
 }
 
 (protected_proxy) {
-	import logging
-	import authelia
 	reverse_proxy {args[0]}
-}
-
-(legacy_two_arg) {
-	# reverse_proxy in a comment must not count as includesProxy
-	header {args.0} {args.1}
-}
-
-(tls_insecure) {
-	transport http {
-		tls_insecure_skip_verify
-	}
 }
 
 manual.example.com {
@@ -75,156 +40,80 @@ manual.example.com {
 }
 `;
 
-test('parseSnippets discovers top-level snippets, arg counts (new & legacy) and includesProxy', () => {
-	const snippets = parseSnippets(SAMPLE_BASE);
-	assert.deepEqual(
-		snippets.map((s) => [s.name, s.argCount, s.includesProxy, formatSnippetSignature(s)]),
-		[
-			['logging', 0, false, 'logging (0 args)'],
-			['authelia', 0, false, 'authelia (0 args)'],
-			['proxy', 1, true, 'proxy (1 arg)'],
-			['protected_proxy', 1, true, 'protected_proxy (1 arg)'],
-			['legacy_two_arg', 2, false, 'legacy_two_arg (2 args)'],
-			['tls_insecure', 0, false, 'tls_insecure (0 args)']
-		]
-	);
-});
-
-test('renderRouteBlock handles parameterized proxy snippet and auto-hides standalone reverse_proxy', () => {
-	const snippets = parseSnippets(SAMPLE_BASE);
-	const route = {
-		id: 'r1',
-		appId: 'sonarr',
-		enabled: true,
-		domain: 'sonarr.ahmedpatel.dev',
-		imports: [{ snippet: 'protected_proxy', args: ['10.0.0.25:8989'] }],
-		useReverseProxy: null,
-		upstream: '10.0.0.25:8989',
-		tlsInsecure: false,
-		extraDirectives: ''
-	};
-
-	assert.equal(effectiveUseReverseProxy(route, snippets), false);
-	assert.equal(
-		renderRouteBlock(route, snippets),
-		'sonarr.ahmedpatel.dev {\n\timport protected_proxy 10.0.0.25:8989\n}'
-	);
-});
-
-test('renderRouteBlock handles mixin snippets + standalone reverse_proxy + tls_insecure_skip_verify + extra directives', () => {
-	const snippets = parseSnippets(SAMPLE_BASE);
-	const route = {
-		id: 'r2',
-		appId: 'proxmox',
-		enabled: true,
-		domain: 'proxmox.ahmedpatel.dev',
-		imports: [
-			{ snippet: 'logging', args: [] },
-			{ snippet: 'authelia', args: [] }
-		],
-		useReverseProxy: null,
-		upstream: 'https://10.0.0.10:8006',
-		tlsInsecure: true,
-		extraDirectives: 'encode gzip'
-	};
-
-	assert.equal(effectiveUseReverseProxy(route, snippets), true);
-	assert.equal(
-		renderRouteBlock(route, snippets),
-		[
-			'proxmox.ahmedpatel.dev {',
-			'\timport logging',
-			'\timport authelia',
-			'\treverse_proxy https://10.0.0.10:8006 {',
-			'\t\ttransport http {',
-			'\t\t\ttls_insecure_skip_verify',
-			'\t\t}',
-			'\t}',
-			'\tencode gzip',
-			'}'
-		].join('\n')
-	);
-});
-
-test('compileCaddyfile concatenates Base, separator, and only enabled routes without duplicating', () => {
-	const snippets = parseSnippets(SAMPLE_BASE);
+test('compileCaddyfile deterministically orders enabled raw blocks and omits disabled/empty ones', () => {
 	const routes = [
 		{
-			id: 'r1',
 			appId: 'sonarr',
 			enabled: true,
-			domain: 'sonarr.ahmedpatel.dev',
-			imports: [{ snippet: 'protected_proxy', args: ['10.0.0.25:8989'] }],
-			useReverseProxy: null,
-			upstream: ''
+			rawConfig: 'sonarr.example.com {\n\timport protected_proxy 10.0.0.25:8989\n}'
 		},
 		{
-			id: 'r2',
 			appId: 'radarr',
 			enabled: false,
-			domain: 'radarr.ahmedpatel.dev',
-			imports: [{ snippet: 'protected_proxy', args: ['10.0.0.25:7878'] }],
-			useReverseProxy: null,
-			upstream: ''
+			rawConfig: 'radarr.example.com {\n\timport protected_proxy 10.0.0.25:7878\n}'
+		},
+		{
+			appId: 'jellyfin',
+			enabled: true,
+			rawConfig: 'jellyfin.example.com {\n\timport protected_proxy 10.0.0.4:30013\n}'
+		},
+		{
+			appId: 'empty',
+			enabled: true,
+			rawConfig: '   \n\t  '
 		}
 	];
 
-	const compiled = compileCaddyfile(SAMPLE_BASE, routes, snippets);
+	const compiled = compileCaddyfile(SAMPLE_BASE, routes, { appOrder: ['jellyfin', 'sonarr', 'radarr'] });
 	assert.ok(compiled.includes(MANAGED_ROUTES_SEPARATOR));
-	assert.ok(compiled.includes('sonarr.ahmedpatel.dev {\n\timport protected_proxy 10.0.0.25:8989\n}'));
-	assert.ok(!compiled.includes('radarr.ahmedpatel.dev'));
+	assert.ok(compiled.includes('jellyfin.example.com'));
+	assert.ok(compiled.includes('sonarr.example.com'));
+	assert.ok(!compiled.includes('radarr.example.com'));
+	// jellyfin appears before sonarr following appOrder
+	assert.ok(compiled.indexOf('jellyfin.example.com') < compiled.indexOf('sonarr.example.com'));
 
-	// Re-compiling from already-compiled text strips the previous managed section cleanly.
+	// Re-compiling from already-compiled text strips the old managed section cleanly.
 	assert.equal(stripManagedRoutesSection(compiled), SAMPLE_BASE.trimEnd());
-	assert.equal(compileCaddyfile(compiled, routes, snippets), compiled);
 });
 
-test('validateRoutes catches duplicate domains, missing snippet args and unknown snippets', () => {
-	const snippets = parseSnippets(SAMPLE_BASE);
-	const errors = validateRoutes(
-		[
-			{
-				id: 'r1',
-				appId: 'sonarr',
-				enabled: true,
-				domain: 'https://media.example.com',
-				imports: [{ snippet: 'protected_proxy', args: ['10.0.0.25:8989'] }]
-			},
-			{
-				id: 'r2',
-				appId: 'radarr',
-				enabled: true,
-				domain: 'media.example.com',
-				imports: [{ snippet: 'protected_proxy', args: [''] }]
-			},
-			{
-				id: 'r3',
-				appId: 'other',
-				enabled: true,
-				domain: 'other.example.com',
-				imports: [{ snippet: 'nonexistent', args: [] }]
-			}
-		],
-		snippets,
-		{ appNamesById: { sonarr: 'Sonarr', radarr: 'Radarr', other: 'Other' } }
-	);
-
-	assert.ok(errors.some((e) => /Duplicate domain "media\.example\.com".*Sonarr/.test(e.message)));
-	assert.ok(errors.some((e) => /requires Arg 0/.test(e.message)));
-	assert.ok(errors.some((e) => /not defined in the Base Caddyfile/.test(e.message)));
+test('compileCaddyfile with zero enabled routes emits only Base Caddyfile (zero ghost routes)', () => {
+	const compiled = compileCaddyfile(SAMPLE_BASE, [
+		{ appId: 'sonarr', enabled: false, rawConfig: 'sonarr.example.com {\n\trespond "gone"\n}' }
+	]);
+	assert.equal(compiled, `${SAMPLE_BASE.trimEnd()}\n`);
+	assert.ok(!compiled.includes(MANAGED_ROUTES_SEPARATOR));
+	assert.ok(!compiled.includes('sonarr.example.com'));
 });
 
-test('suggestDomainFromUrl and suggestUpstreamFromApp provide smart defaults', () => {
-	assert.equal(suggestDomainFromUrl('https://sonarr.ahmedpatel.dev/calendar'), 'sonarr.ahmedpatel.dev');
-	assert.equal(suggestDomainFromUrl('http://10.0.0.25:8989'), '');
-	assert.equal(
-		suggestUpstreamFromApp({ url: 'https://sonarr.ahmedpatel.dev', health_check: '10.0.0.25:8989' }),
-		'10.0.0.25:8989'
-	);
-	assert.equal(
-		suggestUpstreamFromApp({ url: 'https://10.0.0.10:8006', health_check: 'docker://pve' }),
-		'https://10.0.0.10:8006'
-	);
+test('readOrSeedBaseCaddyfile auto-seeds Caddyfile.base stripping managed routes and reads external SSH edits directly', () => {
+	const dir = mkdtempSync(join(tmpdir(), 'holm-caddy-base-'));
+	const caddyfilePath = join(dir, 'Caddyfile');
+	const basePath = resolveBaseCaddyfilePath(caddyfilePath);
+	assert.equal(basePath, join(dir, 'Caddyfile.base'));
+
+	const preExistingCompiled = `${SAMPLE_BASE.trimEnd()}\n\n${MANAGED_ROUTES_SEPARATOR}\n\nold.example.com {\n\trespond "stale"\n}\n`;
+	writeFileSync(caddyfilePath, preExistingCompiled, 'utf8');
+
+	try {
+		// 1. Initial read seeds Caddyfile.base automatically without the managed routes section.
+		const seeded = readOrSeedBaseCaddyfile(caddyfilePath);
+		assert.equal(seeded.ok, true);
+		assert.equal(seeded.seeded, true);
+		assert.equal(existsSync(basePath), true);
+		assert.equal(seeded.content, `${SAMPLE_BASE.trimEnd()}\n`);
+		assert.ok(!seeded.content.includes('old.example.com'));
+		assert.equal(readFileSync(basePath, 'utf8'), seeded.content);
+
+		// 2. External SSH edit to Caddyfile.base is picked up immediately on next read.
+		const sshEdited = `${SAMPLE_BASE.trimEnd()}\n\nssh-added.example.com {\n\trespond "from-ssh"\n}\n`;
+		writeFileSync(basePath, sshEdited, 'utf8');
+		const reloaded = readOrSeedBaseCaddyfile(caddyfilePath);
+		assert.equal(reloaded.ok, true);
+		assert.equal(reloaded.seeded, false);
+		assert.equal(reloaded.content, sshEdited);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test('parseCaddyErrors extracts line numbers and warnings from JSON and text responses', () => {
@@ -359,17 +248,20 @@ test('Admin API client sends proper headers to /config/, /adapt, and /load', asy
 	}
 });
 
-test('compileAndDeployCaddyfile validates before writing, writes .bak, and rolls back on /load failure', async () => {
+test('compileAndDeployCaddyfile reads Caddyfile.base from disk, writes .bak, rolls back on /load failure, and removes last route cleanly', async () => {
 	const dir = mkdtempSync(join(tmpdir(), 'holm-caddy-'));
 	const caddyfilePath = join(dir, 'Caddyfile');
+	const basePath = resolveBaseCaddyfilePath(caddyfilePath);
 	const initialContent = '# original\nexample.com {\n\trespond "old"\n}\n';
 	writeFileSync(caddyfilePath, initialContent, 'utf8');
+	writeFileSync(basePath, SAMPLE_BASE, 'utf8');
 
 	try {
-		// 1. /adapt failure aborts without touching disk or calling /load.
+		// 1. /adapt failure aborts without touching disk (neither Caddyfile nor Caddyfile.base) or calling /load.
 		let loadCalled = false;
 		const failedAdapt = await compileAndDeployCaddyfile({
-			baseCaddyfile: SAMPLE_BASE,
+			baseCaddyfile: 'broken {\n',
+			writeBase: true,
 			routes: [],
 			adminUrl: 'http://127.0.0.1:2019',
 			caddyfilePath,
@@ -389,11 +281,13 @@ test('compileAndDeployCaddyfile validates before writing, writes .bak, and rolls
 		assert.equal(failedAdapt.stage, 'adapt');
 		assert.equal(loadCalled, false);
 		assert.equal(readFileSync(caddyfilePath, 'utf8'), initialContent);
+		assert.equal(readFileSync(basePath, 'utf8'), SAMPLE_BASE);
 		assert.equal(existsSync(`${caddyfilePath}.bak`), false);
 
-		// 2. /load failure restores the previous Caddyfile on disk.
+		// 2. /load failure rolls back BOTH Caddyfile and Caddyfile.base on disk.
 		const failedLoad = await compileAndDeployCaddyfile({
-			baseCaddyfile: SAMPLE_BASE,
+			baseCaddyfile: `${SAMPLE_BASE}\nnew.example.com {\n\trespond "new"\n}\n`,
+			writeBase: true,
 			routes: [],
 			adminUrl: 'http://127.0.0.1:2019',
 			caddyfilePath,
@@ -408,18 +302,16 @@ test('compileAndDeployCaddyfile validates before writing, writes .bak, and rolls
 		assert.equal(failedLoad.stage, 'load');
 		assert.equal(failedLoad.rolledBack, true);
 		assert.equal(readFileSync(caddyfilePath, 'utf8'), initialContent);
+		assert.equal(readFileSync(basePath, 'utf8'), SAMPLE_BASE);
 
-		// 3. Successful deploy writes .bak, writes compiled file, and calls /load.
+		// 3. Omitting baseCaddyfile reads Caddyfile.base fresh from disk and deploys app raw blocks.
 		let loadedPayload = '';
 		const okDeploy = await compileAndDeployCaddyfile({
-			baseCaddyfile: SAMPLE_BASE,
 			routes: [
 				{
-					id: 'r1',
-					appId: 'sonarr',
+					appId: 'jellyfin',
 					enabled: true,
-					domain: 'sonarr.ahmedpatel.dev',
-					imports: [{ snippet: 'protected_proxy', args: ['10.0.0.25:8989'] }]
+					rawConfig: 'jellyfin.ahmedpatel.dev {\n\timport protected_proxy 10.0.0.4:30013\n}'
 				}
 			],
 			adminUrl: 'http://127.0.0.1:2019',
@@ -436,13 +328,29 @@ test('compileAndDeployCaddyfile validates before writing, writes .bak, and rolls
 		assert.equal(readFileSync(`${caddyfilePath}.bak`, 'utf8'), initialContent);
 		assert.equal(readFileSync(caddyfilePath, 'utf8'), loadedPayload);
 		assert.ok(loadedPayload.includes(MANAGED_ROUTES_SEPARATOR));
-		assert.ok(loadedPayload.includes('import protected_proxy 10.0.0.25:8989'));
+		assert.ok(loadedPayload.includes('import protected_proxy 10.0.0.4:30013'));
 
-		// 4. importExistingCaddyfile strips managed routes section cleanly.
-		const imported = importExistingCaddyfile(caddyfilePath);
-		assert.equal(imported.ok, true);
-		assert.equal(imported.content, SAMPLE_BASE.trimEnd());
-		assert.equal(imported.snippets.length, 6);
+		// 4. Disabling/removing the last app route compiles ONLY Caddyfile.base and calls /load (zero ghosts).
+		let reloadCount = 0;
+		const clearedDeploy = await compileAndDeployCaddyfile({
+			routes: [],
+			adminUrl: 'http://127.0.0.1:2019',
+			caddyfilePath,
+			client: {
+				adapt: async () => ({ ok: true, warnings: [] }),
+				load: async (text) => {
+					reloadCount += 1;
+					loadedPayload = text;
+					return { ok: true };
+				}
+			}
+		});
+		assert.equal(clearedDeploy.ok, true);
+		assert.equal(reloadCount, 1);
+		assert.equal(loadedPayload, SAMPLE_BASE);
+		assert.equal(readFileSync(caddyfilePath, 'utf8'), SAMPLE_BASE);
+		assert.ok(!loadedPayload.includes('jellyfin.ahmedpatel.dev'));
+		assert.ok(!loadedPayload.includes(MANAGED_ROUTES_SEPARATOR));
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

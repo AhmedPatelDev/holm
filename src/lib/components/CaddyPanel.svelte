@@ -3,9 +3,7 @@
 	import {
 		DEFAULT_CADDY_ADMIN_URL,
 		DEFAULT_CADDYFILE_PATH,
-		compileCaddyfile,
-		formatSnippetSignature,
-		parseSnippets
+		compileCaddyfile
 	} from '$lib/caddy.js';
 
 	let loading = $state(true);
@@ -19,12 +17,12 @@
 	let savedSnapshot = $state('');
 
 	let routes = $state([]);
+	let appOrder = $state([]);
 	let fileInfo = $state(null);
 
 	let saving = $state(false);
-	let reloading = $state(false);
+	let toggling = $state(false);
 	let testing = $state(false);
-	let importing = $state(false);
 
 	let statusBanner = $state(null);
 	let validationErrors = $state([]);
@@ -35,20 +33,33 @@
 	let textareaEl = $state(null);
 	let gutterEl = $state(null);
 
-	const detectedSnippets = $derived(parseSnippets(baseCaddyfile));
-	const enabledRoutesCount = $derived(routes.filter((r) => r.enabled && r.domain).length);
-	const compiledPreview = $derived(compileCaddyfile(baseCaddyfile, routes, detectedSnippets));
+	const enabledRoutesCount = $derived(
+		routes.filter((r) => r.enabled && r.rawConfig?.trim()).length
+	);
+	const compiledPreview = $derived(
+		compileCaddyfile(baseCaddyfile, enabled ? routes : [], { appOrder })
+	);
 
 	const currentSnapshot = $derived(
-		JSON.stringify({ enabled, adminUrl: adminUrl.trim(), caddyfilePath: caddyfilePath.trim(), baseCaddyfile })
+		JSON.stringify({
+			enabled,
+			adminUrl: adminUrl.trim(),
+			caddyfilePath: caddyfilePath.trim(),
+			baseCaddyfile
+		})
 	);
-	const isDirty = $derived(!loading && database && savedSnapshot !== '' && currentSnapshot !== savedSnapshot);
+	const isDirty = $derived(
+		!loading && database && savedSnapshot !== '' && currentSnapshot !== savedSnapshot
+	);
 
 	const lineCount = $derived(Math.max(1, baseCaddyfile.split('\n').length));
 	const lineNumbers = $derived(Array.from({ length: lineCount }, (_, index) => index + 1));
-	const errorLines = $derived(new Set(validationErrors.filter((err) => err?.line).map((err) => err.line)));
-
-	const previewLines = $derived(compiledPreview ? compiledPreview.replace(/\n$/, '').split('\n') : []);
+	const errorLines = $derived(
+		new Set(validationErrors.filter((err) => err?.line).map((err) => err.line))
+	);
+	const previewLines = $derived(
+		compiledPreview ? compiledPreview.replace(/\n$/, '').split('\n') : []
+	);
 
 	async function load() {
 		loading = true;
@@ -61,8 +72,9 @@
 			enabled = data.settings?.enabled === true;
 			adminUrl = data.settings?.adminUrl || DEFAULT_CADDY_ADMIN_URL;
 			caddyfilePath = data.settings?.caddyfilePath || DEFAULT_CADDYFILE_PATH;
-			baseCaddyfile = data.settings?.baseCaddyfile || '';
+			baseCaddyfile = data.baseCaddyfile || '';
 			routes = Array.isArray(data.routes) ? data.routes : [];
+			appOrder = Array.isArray(data.appOrder) ? data.appOrder : [];
 			fileInfo = data.file || null;
 			savedSnapshot = JSON.stringify({
 				enabled,
@@ -70,6 +82,17 @@
 				caddyfilePath: caddyfilePath.trim(),
 				baseCaddyfile
 			});
+
+			if (data.baseReadError) {
+				statusBanner = { ok: false, message: data.baseReadError };
+			} else if (data.seedWriteError) {
+				statusBanner = { ok: false, message: data.seedWriteError };
+			} else if (data.seeded) {
+				statusBanner = {
+					ok: true,
+					message: `Automatically seeded ${fileInfo?.basePath || 'Caddyfile.base'} from the existing Caddyfile on disk.`
+				};
+			}
 		} catch (err) {
 			loadError = err?.message || 'Could not load Caddy settings.';
 		} finally {
@@ -108,42 +131,76 @@
 		}
 	}
 
-	async function importExisting() {
-		if (importing) return;
-		if (baseCaddyfile.trim() && !confirm('Replace the current Base Caddyfile editor contents with the existing file on disk?')) {
-			return;
-		}
-		importing = true;
+	async function toggleEnabled() {
+		if (saving || toggling) return;
+		const previous = enabled;
+		const nextEnabled = !enabled;
+		enabled = nextEnabled;
+		toggling = true;
 		statusBanner = null;
 		validationErrors = [];
 		validationWarnings = [];
+
 		try {
-			const res = await fetch('/api/admin/caddy/import', {
-				method: 'POST',
+			const res = await fetch('/api/admin/caddy', {
+				method: 'PUT',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ caddyfilePath: caddyfilePath.trim() || DEFAULT_CADDYFILE_PATH })
+				body: JSON.stringify({
+					enabled: nextEnabled,
+					adminUrl: adminUrl.trim() || DEFAULT_CADDY_ADMIN_URL,
+					caddyfilePath: caddyfilePath.trim() || DEFAULT_CADDYFILE_PATH,
+					baseCaddyfile,
+					reload: true
+				})
 			});
 			const data = await res.json().catch(() => ({}));
 			if (!res.ok || !data.ok) {
-				statusBanner = { ok: false, message: data.error || `Could not import Caddyfile (HTTP ${res.status}).` };
+				enabled = previous;
+				validationErrors =
+					Array.isArray(data.errors) && data.errors.length
+						? data.errors
+						: [{ message: data.error || `Could not toggle Caddy integration (HTTP ${res.status}).` }];
+				validationWarnings = Array.isArray(data.warnings) ? data.warnings : [];
+				statusBanner = {
+					ok: false,
+					message: `Could not ${nextEnabled ? 'enable' : 'disable'} Caddy integration: ${data.error || validationErrors[0]?.message}`
+				};
 				return;
 			}
-			baseCaddyfile = data.content || '';
+
+			enabled = data.settings?.enabled === true;
+			adminUrl = data.settings?.adminUrl || adminUrl;
+			caddyfilePath = data.settings?.caddyfilePath || caddyfilePath;
+			baseCaddyfile = data.baseCaddyfile ?? baseCaddyfile;
+			routes = Array.isArray(data.routes) ? data.routes : routes;
+			appOrder = Array.isArray(data.appOrder) ? data.appOrder : appOrder;
+			fileInfo = data.file || fileInfo;
+			validationWarnings = Array.isArray(data.warnings) ? data.warnings : [];
+			savedSnapshot = JSON.stringify({
+				enabled,
+				adminUrl: adminUrl.trim(),
+				caddyfilePath: caddyfilePath.trim(),
+				baseCaddyfile
+			});
+
 			statusBanner = {
 				ok: true,
-				message: `Imported Base Caddyfile from ${data.path} (${(data.snippets || []).length} snippets detected). Save Base Config or Save & Reload Caddy to apply.`
+				message: enabled
+					? `Caddy integration enabled and live-reloaded (${enabledRoutesCount} active app ${enabledRoutesCount === 1 ? 'route' : 'routes'}).`
+					: 'Caddy integration disabled — compiled Caddyfile.base only and reloaded Caddy.'
 			};
+			notifyChanged();
 		} catch (err) {
-			statusBanner = { ok: false, message: err?.message || 'Could not import Caddyfile.' };
+			enabled = previous;
+			statusBanner = { ok: false, message: err?.message || 'Could not update Caddy integration.' };
 		} finally {
-			importing = false;
+			toggling = false;
 		}
 	}
 
-	async function save({ reload = false } = {}) {
-		if (saving || reloading) return;
-		if (reload) reloading = true;
-		else saving = true;
+	async function saveAndReload() {
+		if (saving || toggling) return;
+		saving = true;
 		statusBanner = null;
 		validationErrors = [];
 		validationWarnings = [];
@@ -157,34 +214,40 @@
 					adminUrl: adminUrl.trim() || DEFAULT_CADDY_ADMIN_URL,
 					caddyfilePath: caddyfilePath.trim() || DEFAULT_CADDYFILE_PATH,
 					baseCaddyfile,
-					reload
+					reload: true
 				})
 			});
 			const data = await res.json().catch(() => ({}));
 
 			if (!res.ok || !data.ok) {
-				validationErrors = Array.isArray(data.errors) && data.errors.length
-					? data.errors
-					: [{ message: data.error || `Save failed (HTTP ${res.status}).` }];
+				validationErrors =
+					Array.isArray(data.errors) && data.errors.length
+						? data.errors
+						: [{ message: data.error || `Save failed (HTTP ${res.status}).` }];
 				validationWarnings = Array.isArray(data.warnings) ? data.warnings : [];
-				const prefix = data.stage === 'adapt'
-					? 'Caddy validation (/adapt) failed'
-					: data.stage === 'load'
-						? data.rolledBack
-							? 'Caddy reload (/load) failed — previous Caddyfile restored'
-							: 'Caddy reload (/load) failed'
-						: data.stage === 'write'
-							? 'Could not write Caddyfile to disk'
-							: 'Save failed';
-				statusBanner = { ok: false, message: `${prefix}: ${data.error || validationErrors[0]?.message}` };
+				const prefix =
+					data.stage === 'adapt'
+						? 'Caddy validation (/adapt) failed'
+						: data.stage === 'load'
+							? data.rolledBack
+								? 'Caddy reload (/load) failed — previous files restored'
+								: 'Caddy reload (/load) failed'
+							: data.stage === 'write'
+								? 'Could not write Caddyfile to disk'
+								: 'Save failed';
+				statusBanner = {
+					ok: false,
+					message: `${prefix}: ${data.error || validationErrors[0]?.message}`
+				};
 				return;
 			}
 
 			enabled = data.settings?.enabled === true;
 			adminUrl = data.settings?.adminUrl || adminUrl;
 			caddyfilePath = data.settings?.caddyfilePath || caddyfilePath;
-			baseCaddyfile = data.settings?.baseCaddyfile ?? baseCaddyfile;
+			baseCaddyfile = data.baseCaddyfile ?? baseCaddyfile;
 			routes = Array.isArray(data.routes) ? data.routes : routes;
+			appOrder = Array.isArray(data.appOrder) ? data.appOrder : appOrder;
 			fileInfo = data.file || fileInfo;
 			validationWarnings = Array.isArray(data.warnings) ? data.warnings : [];
 			savedSnapshot = JSON.stringify({
@@ -196,16 +259,13 @@
 
 			statusBanner = {
 				ok: true,
-				message: reload
-					? `Validated, written to ${fileInfo?.path || caddyfilePath}, and live-reloaded in Caddy.`
-					: 'Base Caddy configuration saved.'
+				message: `Saved ${fileInfo?.basePath || 'Caddyfile.base'}, compiled to ${fileInfo?.path || caddyfilePath}, and live-reloaded Caddy.`
 			};
 			notifyChanged();
 		} catch (err) {
 			statusBanner = { ok: false, message: err?.message || 'Could not save Caddy configuration.' };
 		} finally {
 			saving = false;
-			reloading = false;
 		}
 	}
 
@@ -260,7 +320,7 @@
 			{/if}
 		</div>
 		<p class="text-[0.72rem] text-content-dim mt-1 max-w-2xl leading-relaxed">
-			Manage a Base <span class="font-mono">Caddyfile</span> with reusable snippets and compile per-app reverse-proxy site blocks beneath it. Every reload validates via <span class="font-mono">POST /adapt</span> before writing a <span class="font-mono">.bak</span> backup and calling <span class="font-mono">POST /load</span>.
+			Edit <span class="font-mono">Caddyfile.base</span> directly on disk and compile enabled per-app raw Caddy blocks beneath it. Every save or route change validates via <span class="font-mono">POST /adapt</span>, writes a <span class="font-mono">.bak</span> backup, and reloads via <span class="font-mono">POST /load</span>.
 		</p>
 	</header>
 
@@ -270,7 +330,7 @@
 		<div class="rounded-xl border border-red-500/30 bg-red-500/5 px-3 py-2.5 text-[0.72rem] text-red-400" role="alert">{loadError}</div>
 	{:else if !database}
 		<div class="rounded-xl border border-amber-500/30 bg-amber-500/5 px-3 py-2.5 text-[0.72rem] text-amber-300">
-			Caddy integration needs <span class="font-mono">database.enabled: true</span> so your Base Caddyfile and app routes can be stored in SQLite.
+			Caddy integration needs <span class="font-mono">database.enabled: true</span> to store connection settings and per-app route blocks.
 		</div>
 	{:else}
 		{#if statusBanner}
@@ -286,16 +346,17 @@
 				<div class="min-w-0">
 					<div class="text-[0.8rem] font-semibold text-content" id="caddy-connection-title">Connection &amp; output file</div>
 					<p class="text-[0.68rem] text-content-dim mt-0.5 leading-relaxed">
-						Enable Caddy integration to expose per-app Reverse Proxy route controls inside <span class="font-mono">Configure → Config</span>.
+						Enable Caddy integration to expose per-app Reverse Proxy config blocks inside <span class="font-mono">Configure → Config</span>. Toggling off recompiles with only <span class="font-mono">Caddyfile.base</span>.
 					</p>
 				</div>
 				<button
 					type="button"
-					class="bg-transparent border-none cursor-pointer p-0 shrink-0 mt-0.5"
+					class="bg-transparent border-none cursor-pointer p-0 shrink-0 mt-0.5 disabled:opacity-45"
 					role="switch"
 					aria-checked={enabled}
 					aria-label="Enable Caddy Integration"
-					onclick={() => (enabled = !enabled)}
+					disabled={saving || toggling}
+					onclick={toggleEnabled}
 				>
 					<div class="w-9 h-5 rounded-full transition-colors duration-200 relative shrink-0 {enabled ? 'bg-surface-toggle-on' : 'bg-surface-toggle-off'}">
 						<div class="absolute top-0.5 w-4 h-4 rounded-full bg-surface-toggle-knob shadow transition-transform duration-200 {enabled ? 'translate-x-4' : 'translate-x-0.5'}"></div>
@@ -313,7 +374,7 @@
 						bind:value={adminUrl}
 					/>
 					<span class="text-[0.62rem] text-content-dim leading-relaxed">
-						Supports TCP URLs (<span class="font-mono">http://host.docker.internal:2019</span>) or Unix sockets (<span class="font-mono">unix:///run/caddy/admin.sock</span>).
+						Supports TCP URLs (<span class="font-mono">http://caddy:2019</span>) or Unix sockets (<span class="font-mono">unix:///run/caddy/admin.sock</span>).
 					</span>
 				</label>
 
@@ -326,11 +387,11 @@
 						bind:value={caddyfilePath}
 					/>
 					<span class="text-[0.62rem] text-content-dim leading-relaxed">
-						{#if fileInfo?.exists}
-							File exists at path{fileInfo.writable ? ' (writable)' : ' (read-only)'}.
-							{#if fileInfo.backup?.exists}Backup: <span class="font-mono">{fileInfo.backup.path}</span>.{/if}
+						Base file: <span class="font-mono">{fileInfo?.basePath || 'Caddyfile.base'}</span>
+						{#if fileInfo?.baseExists}
+							({fileInfo.baseWritable ? 'writable' : 'read-only'})
 						{:else}
-							File will be created on reload. Previous versions are backed up as <span class="font-mono">.bak</span>.
+							(created automatically on seed/save)
 						{/if}
 					</span>
 				</label>
@@ -344,27 +405,27 @@
 					disabled={testing}
 				>{testing ? 'Testing…' : 'Test Connection'}</button>
 				<span class="text-[0.64rem] text-content-dim font-mono">
-					{enabledRoutesCount} enabled managed {enabledRoutesCount === 1 ? 'route' : 'routes'}
+					{enabledRoutesCount} enabled app {enabledRoutesCount === 1 ? 'route' : 'routes'}
 				</span>
 			</div>
 		</section>
 
-		<!-- 2. Base Caddyfile Editor & Detected Snippets -->
+		<!-- 2. Disk-Backed Base Caddyfile Editor -->
 		<section class="mb-5 rounded-xl border border-border-card bg-surface-input/30 p-4" aria-labelledby="caddy-base-title">
 			<div class="flex items-start justify-between gap-3 flex-wrap mb-3">
 				<div class="min-w-0">
-					<div class="text-[0.8rem] font-semibold text-content" id="caddy-base-title">Base Caddyfile</div>
+					<div class="text-[0.8rem] font-semibold text-content" id="caddy-base-title">Base Caddyfile (on disk)</div>
 					<p class="text-[0.68rem] text-content-dim mt-0.5 max-w-2xl leading-relaxed">
-						Global options, reusable <span class="font-mono">(snippet_name) &#123; … &#125;</span> definitions, and manual site blocks. Managed app routes are appended cleanly underneath during compilation.
+						Read directly from <span class="font-mono">{fileInfo?.basePath || 'Caddyfile.base'}</span>. External edits via SSH appear here immediately; enabled App/Service blocks are appended beneath on compile.
 					</p>
 				</div>
 				<button
 					type="button"
-					class="px-2.5 py-1.5 rounded-lg border border-border-card bg-surface-input text-content text-[0.68rem] font-medium cursor-pointer hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed transition shrink-0"
-					onclick={importExisting}
-					disabled={importing}
-					title="Load the existing Caddyfile at the output path into this Base editor"
-				>{importing ? 'Importing…' : 'Import Existing Caddyfile as Base'}</button>
+					class="px-2.5 py-1.5 rounded-lg border border-border-card bg-surface-input text-content-dim text-[0.68rem] font-medium cursor-pointer hover:text-content transition shrink-0"
+					onclick={load}
+					disabled={saving || toggling}
+					title="Re-read Caddyfile.base directly from disk"
+				>Reload from Disk</button>
 			</div>
 
 			<div class="caddy-editor-frame">
@@ -379,42 +440,11 @@
 					spellcheck="false"
 					wrap="off"
 					aria-label="Base Caddyfile"
-					placeholder={`{\n\temail admin@example.com\n}\n\n(logging) {\n\tlog {\n\t\toutput stdout\n\t}\n}\n\n(protected_proxy) {\n\timport logging\n\treverse_proxy {args[0]}\n}`}
+					placeholder={`{\n\tadmin 0.0.0.0:2019\n}\n\n(protected_proxy) {\n\treverse_proxy {args[0]}\n}`}
 					bind:value={baseCaddyfile}
 					onscroll={syncScroll}
 					onkeydown={onEditorKeydown}
 				></textarea>
-			</div>
-
-			<!-- Detected Snippets Bar -->
-			<div class="mt-3 rounded-lg border border-border-card bg-surface-input/40 px-3 py-2.5">
-				<div class="flex items-center justify-between gap-2 mb-1.5">
-					<span class="text-[0.62rem] font-semibold uppercase tracking-wider text-content-dim">Detected Snippets</span>
-					<span class="text-[0.62rem] font-mono text-content-dim">{detectedSnippets.length} found</span>
-				</div>
-				{#if detectedSnippets.length}
-					<div class="flex flex-wrap gap-1.5" role="list" aria-label="Detected Base Caddyfile snippets">
-						{#each detectedSnippets as snippet (snippet.name)}
-							<span
-								class="snippet-pill"
-								class:has-proxy={snippet.includesProxy}
-								role="listitem"
-								title={snippet.includesProxy
-									? `Snippet "${snippet.name}" takes ${snippet.argCount} arg(s) and includes reverse_proxy`
-									: `Snippet "${snippet.name}" takes ${snippet.argCount} arg(s)`}
-							>
-								<span>{formatSnippetSignature(snippet)}</span>
-								{#if snippet.includesProxy}
-									<span class="snippet-proxy-tag">proxy</span>
-								{/if}
-							</span>
-						{/each}
-					</div>
-				{:else}
-					<p class="text-[0.66rem] text-content-dim m-0">
-						No top-level <span class="font-mono">(snippet_name) &#123; … &#125;</span> blocks detected yet. Define snippets above to use them dynamically on App &amp; Service routes.
-					</p>
-				{/if}
 			</div>
 
 			<!-- Validation Errors & Warnings -->
@@ -456,16 +486,10 @@
 			<div class="mt-4 flex items-center gap-2 flex-wrap">
 				<button
 					type="button"
-					class="px-3 py-1.5 rounded-lg border border-border-card bg-surface-input text-content text-[0.72rem] font-medium cursor-pointer hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed transition"
-					onclick={() => save({ reload: false })}
-					disabled={saving || reloading}
-				>{saving ? 'Saving…' : 'Save Base Config'}</button>
-				<button
-					type="button"
 					class="px-3 py-1.5 rounded-lg border border-border-card bg-surface-card-strong text-content text-[0.72rem] font-medium cursor-pointer hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed transition"
-					onclick={() => save({ reload: true })}
-					disabled={saving || reloading}
-				>{reloading ? 'Validating & Reloading…' : 'Save & Reload Caddy'}</button>
+					onclick={saveAndReload}
+					disabled={saving || toggling}
+				>{saving ? 'Validating & Reloading…' : 'Save Base & Reload Caddy'}</button>
 				<button
 					type="button"
 					class="px-3 py-1.5 rounded-lg border border-border-card bg-transparent text-content-dim text-[0.72rem] font-medium cursor-pointer hover:text-content transition"
@@ -482,7 +506,11 @@
 					<div>
 						<div class="text-[0.78rem] font-semibold text-content">Compiled Caddyfile preview</div>
 						<div class="text-[0.64rem] text-content-dim">
-							Base Caddyfile + {enabledRoutesCount} enabled App/Service {enabledRoutesCount === 1 ? 'route' : 'routes'}
+							{#if enabled}
+								Caddyfile.base + {enabledRoutesCount} enabled App/Service {enabledRoutesCount === 1 ? 'block' : 'blocks'}
+							{:else}
+								Caddyfile.base only (integration disabled)
+							{/if}
 						</div>
 					</div>
 					<button
@@ -553,32 +581,6 @@
 		resize: vertical;
 		outline: none;
 		overflow: auto;
-	}
-	.snippet-pill {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.35rem;
-		padding: 0.22rem 0.55rem;
-		border: 1px solid var(--card-border, var(--glass-border));
-		border-radius: 9999px;
-		background: var(--input-bg);
-		color: var(--text-muted);
-		font-family: var(--font-mono, ui-monospace, monospace);
-		font-size: 0.64rem;
-		line-height: 1.2;
-	}
-	.snippet-pill.has-proxy {
-		border-color: color-mix(in srgb, var(--accent) 42%, var(--card-border, var(--glass-border)));
-	}
-	.snippet-proxy-tag {
-		padding: 0.08rem 0.34rem;
-		border-radius: 9999px;
-		background: color-mix(in srgb, var(--accent) 18%, transparent);
-		color: var(--accent);
-		font-size: 0.54rem;
-		font-weight: 600;
-		text-transform: uppercase;
-		letter-spacing: 0.05em;
 	}
 	.caddy-preview-box {
 		max-height: 22rem;

@@ -1,7 +1,15 @@
 import { json } from '@sveltejs/kit';
 import { isAdmin } from '$lib/server/appAccess.js';
 import { getSessionUser } from '$lib/server/session.js';
+import { getAppsConfig } from '$lib/server/config.js';
 import { readAdminConfig, saveAdminConfig } from '$lib/server/configAdmin.js';
+import {
+	getCaddySettings,
+	isDatabaseEnabled,
+	listCaddyRoutes,
+	pruneOrphanedCaddyRoutes
+} from '$lib/server/db.js';
+import { compileAndDeployCaddyfile } from '$lib/server/caddy/service.js';
 
 // Reading or writing config.yml is admin-only. The check runs on every
 // request here, not just in the UI: the tab is hidden from everyone else, but
@@ -42,5 +50,35 @@ export async function PUT(event) {
 		const { status = 400, ...payload } = result;
 		return json(payload, { status });
 	}
-	return json(result, { headers: { 'cache-control': 'no-store' } });
+
+	// Prune any orphaned Caddy routes for apps removed via visual or raw YAML edits,
+	// and recompile + reload Caddy so zero ghost routes linger after config.yml changes.
+	let caddyWarning = null;
+	try {
+		if (await isDatabaseEnabled()) {
+			const appOrder = getAppsConfig().filter((app) => app?.id).map((app) => app.id);
+			const validIds = new Set(appOrder);
+			const pruned = await pruneOrphanedCaddyRoutes(validIds);
+			const settings = await getCaddySettings();
+			if (settings?.enabled && pruned > 0) {
+				const remaining = (await listCaddyRoutes()).filter((route) => validIds.has(route.appId));
+				const deployed = await compileAndDeployCaddyfile({
+					routes: remaining,
+					adminUrl: settings.adminUrl,
+					caddyfilePath: settings.caddyfilePath,
+					appOrder
+				});
+				if (!deployed.ok) {
+					caddyWarning = `Removed ${pruned} orphaned Caddy route(s), but Caddy reload failed: ${deployed.error}`;
+				}
+			}
+		}
+	} catch (err) {
+		caddyWarning = `Could not sync Caddy after config save: ${err?.message || err}`;
+	}
+
+	return json(
+		{ ...result, ...(caddyWarning ? { caddyWarning } : {}) },
+		{ headers: { 'cache-control': 'no-store' } }
+	);
 }

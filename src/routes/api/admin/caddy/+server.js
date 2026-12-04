@@ -6,16 +6,21 @@ import {
 	getCaddySettings,
 	isDatabaseEnabled,
 	listCaddyRoutes,
+	pruneOrphanedCaddyRoutes,
 	saveCaddySettings
 } from '$lib/server/db.js';
 import {
 	DEFAULT_CADDY_ADMIN_URL,
 	DEFAULT_CADDYFILE_PATH,
-	compileCaddyfile,
-	parseSnippets
+	compileCaddyfile
 } from '$lib/caddy.js';
 import { parseAdminEndpoint } from '$lib/server/caddy/client.js';
-import { compileAndDeployCaddyfile, inspectCaddyfilePath } from '$lib/server/caddy/service.js';
+import {
+	compileAndDeployCaddyfile,
+	inspectCaddyfilePath,
+	readOrSeedBaseCaddyfile,
+	writeBaseCaddyfileToDisk
+} from '$lib/server/caddy/service.js';
 
 function gate({ cookies, url }) {
 	const user = getSessionUser(cookies, url);
@@ -24,12 +29,10 @@ function gate({ cookies, url }) {
 	return { user };
 }
 
-function appNamesMap() {
-	const map = {};
-	for (const app of getAppsConfig()) {
-		if (app?.id) map[app.id] = app.name || app.id;
-	}
-	return map;
+function existingAppsMeta() {
+	const apps = getAppsConfig().filter((app) => app?.id);
+	const appOrder = apps.map((app) => app.id);
+	return { appOrder, validIds: new Set(appOrder) };
 }
 
 export async function GET(event) {
@@ -45,11 +48,12 @@ export async function GET(event) {
 					enabled: false,
 					adminUrl: DEFAULT_CADDY_ADMIN_URL,
 					caddyfilePath: DEFAULT_CADDYFILE_PATH,
-					baseCaddyfile: '',
 					updatedAt: null
 				},
-				snippets: [],
+				baseCaddyfile: '',
+				seeded: false,
 				routes: [],
+				appOrder: [],
 				file: inspectCaddyfilePath(DEFAULT_CADDYFILE_PATH),
 				compiledPreview: ''
 			},
@@ -58,16 +62,24 @@ export async function GET(event) {
 	}
 
 	const settings = await getCaddySettings();
-	const routes = await listCaddyRoutes();
-	const snippets = parseSnippets(settings.baseCaddyfile);
-	const compiledPreview = compileCaddyfile(settings.baseCaddyfile, routes, snippets);
+	const { appOrder, validIds } = existingAppsMeta();
+	await pruneOrphanedCaddyRoutes(validIds);
+
+	const routes = (await listCaddyRoutes()).filter((route) => validIds.has(route.appId));
+	const base = readOrSeedBaseCaddyfile(settings.caddyfilePath);
+	const baseCaddyfile = base.ok ? base.content : '';
+	const compiledPreview = compileCaddyfile(baseCaddyfile, settings.enabled ? routes : [], { appOrder });
 
 	return json(
 		{
 			database: true,
 			settings,
-			snippets,
+			baseCaddyfile,
+			baseReadError: base.ok ? null : base.error,
+			seeded: Boolean(base.seeded),
+			seedWriteError: base.seedWriteError || null,
 			routes,
+			appOrder,
 			file: inspectCaddyfilePath(settings.caddyfilePath),
 			compiledPreview
 		},
@@ -100,11 +112,10 @@ export async function PUT(event) {
 		typeof body?.caddyfilePath === 'string' && body.caddyfilePath.trim()
 			? body.caddyfilePath.trim()
 			: current.caddyfilePath;
-	const nextBase =
-		typeof body?.baseCaddyfile === 'string' ? body.baseCaddyfile : current.baseCaddyfile;
-	const reload = body?.reload === true;
+	const hasBaseUpdate = typeof body?.baseCaddyfile === 'string';
+	const nextBase = hasBaseUpdate ? body.baseCaddyfile : undefined;
 
-	if (nextBase.length > 512 * 1024) {
+	if (typeof nextBase === 'string' && nextBase.length > 512 * 1024) {
 		return json({ error: 'Base Caddyfile is too large to save (max 512 KB).' }, { status: 413 });
 	}
 
@@ -114,15 +125,31 @@ export async function PUT(event) {
 		return json({ error: err.message, errors: [{ message: err.message }] }, { status: 400 });
 	}
 
-	const routes = await listCaddyRoutes();
+	const { appOrder, validIds } = existingAppsMeta();
+	await pruneOrphanedCaddyRoutes(validIds);
+	const allRoutes = (await listCaddyRoutes()).filter((route) => validIds.has(route.appId));
 
-	if (reload) {
+	// When integration is enabled, compile Caddyfile.base + all enabled app blocks.
+	// When integration is disabled (including toggling off), compile ONLY Caddyfile.base
+	// so disabling integration removes all managed routes with zero ghosts.
+	const routesForCompile = nextEnabled ? allRoutes : [];
+
+	// Always compile, validate (/adapt), write, and live-reload (/load) whenever:
+	//   - integration is enabled, OR
+	//   - integration was just toggled from enabled -> disabled (to clear managed routes), OR
+	//   - caller explicitly requested reload, OR
+	//   - caller saved the Base Caddyfile while Caddy is configured.
+	const shouldDeploy =
+		nextEnabled || current.enabled || body?.reload === true;
+
+	if (shouldDeploy) {
 		const deployed = await compileAndDeployCaddyfile({
 			baseCaddyfile: nextBase,
-			routes,
+			routes: routesForCompile,
 			adminUrl: nextAdminUrl,
 			caddyfilePath: nextPath,
-			appNamesById: appNamesMap()
+			appOrder,
+			writeBase: hasBaseUpdate
 		});
 
 		if (!deployed.ok) {
@@ -143,8 +170,7 @@ export async function PUT(event) {
 		const saved = await saveCaddySettings({
 			enabled: nextEnabled,
 			adminUrl: nextAdminUrl,
-			caddyfilePath: nextPath,
-			baseCaddyfile: nextBase
+			caddyfilePath: nextPath
 		});
 
 		return json(
@@ -152,8 +178,9 @@ export async function PUT(event) {
 				ok: true,
 				reloaded: true,
 				settings: saved,
-				snippets: deployed.snippets,
-				routes,
+				baseCaddyfile: deployed.baseCaddyfile,
+				routes: allRoutes,
+				appOrder,
 				file: deployed.file,
 				backupPath: deployed.backupPath,
 				warnings: deployed.warnings || [],
@@ -163,22 +190,38 @@ export async function PUT(event) {
 		);
 	}
 
+	// Integration is off and was already off: write Caddyfile.base directly to disk if
+	// provided and persist connection settings without requiring Caddy to be running yet.
+	let baseText = '';
+	if (hasBaseUpdate) {
+		const written = writeBaseCaddyfileToDisk(nextPath, nextBase);
+		if (!written.ok) {
+			return json(
+				{ ok: false, stage: 'write', error: written.error, errors: [{ message: written.error }] },
+				{ status: written.status || 500 }
+			);
+		}
+		baseText = written.content;
+	} else {
+		const loaded = readOrSeedBaseCaddyfile(nextPath);
+		baseText = loaded.ok ? loaded.content : '';
+	}
+
 	const saved = await saveCaddySettings({
 		enabled: nextEnabled,
 		adminUrl: nextAdminUrl,
-		caddyfilePath: nextPath,
-		baseCaddyfile: nextBase
+		caddyfilePath: nextPath
 	});
-	const snippets = parseSnippets(saved.baseCaddyfile);
-	const compiledPreview = compileCaddyfile(saved.baseCaddyfile, routes, snippets);
+	const compiledPreview = compileCaddyfile(baseText, [], { appOrder });
 
 	return json(
 		{
 			ok: true,
 			reloaded: false,
 			settings: saved,
-			snippets,
-			routes,
+			baseCaddyfile: baseText,
+			routes: allRoutes,
+			appOrder,
 			file: inspectCaddyfilePath(saved.caddyfilePath),
 			warnings: [],
 			compiledPreview
