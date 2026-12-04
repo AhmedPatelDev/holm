@@ -12,7 +12,8 @@
 
 	let {
 		stats = $bindable(null),
-		history = $bindable(createTelemetryHistory())
+		history = $bindable(createTelemetryHistory()),
+		bare = false
 	} = $props();
 	let failed = $state(false);
 
@@ -113,7 +114,7 @@
 {/snippet}
 
 {#if stats || !failed}
-	<div class="system-stats" class:is-sparklines={mode === 'sparklines'} class:is-loading={!stats} role="group" aria-label="System telemetry">
+	<div class="system-stats" class:is-sparklines={mode === 'sparklines'} class:is-loading={!stats} class:is-bare={bare} role="group" aria-label="System telemetry">
 		<span class="stat" title={cpuTitle}>
 			<span class="label">CPU</span>
 			<span class="value">{percent(stats?.cpu?.percent)}</span>
@@ -182,6 +183,14 @@
 		font-size: 0.66rem;
 		line-height: 1;
 		white-space: nowrap;
+	}
+	.system-stats.is-bare {
+		padding: 0;
+		border: 0;
+		border-radius: 0;
+		background: transparent;
+		backdrop-filter: none;
+		-webkit-backdrop-filter: none;
 	}
 	.stat {
 		appearance: none;

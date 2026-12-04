@@ -205,7 +205,11 @@ Leave it blank or omit it to disable the check. An HTTP target is online on any 
 
 ## Dashboard navigation
 
-The top-level tabs are **Bookmarks** and **Portal**; members of the `admins` group also get **Dashboard**. Portal shows **Apps** directly for non-admins. For admins it adds borderless **Apps** / **Services** subtabs, and Services renders apps marked `service: true`. The Dashboard tab holds the admin-only **System Telemetry** strip (CPU, GPU and RAM) at the top of the view. Its **Percentages & Bars** or **Sparklines & Values** presentation and hover-only GB usage details come from Configure → Widgets.
+The top-level tabs are **Bookmarks** and **Portal**; members of the `admins` group also get **Dashboard**. Portal shows **Apps** directly for non-admins. For admins it adds borderless **Apps** / **Services** subtabs, and Services renders apps marked `service: true`.
+
+The Dashboard is a registry-driven widget grid. **Edit widgets** on the Dashboard opens an arranging mode where widgets can be dragged into a new order or resized on the 12-column desktop grid; **Done** or `Esc` finishes. Configure → Widgets turns Dashboard widgets on and off, changes their width, and keeps the telemetry **Percentages & Bars** / **Sparklines & Values** presentation and hover-only GB usage details. The first registered widget is admin-only **System Telemetry** (CPU, GPU and RAM).
+
+Widget definitions live in `src/lib/dashboard/widgets/registry.js`. Adding an entry there with an `id`, `title`, `description`, `defaultSpan`, `defaultEnabled` and Svelte `component` is enough for the widget to appear in Configure and the grid. Saved order, enabled state and width live in the user's SQLite preferences; widgets added to the registry later appear automatically with their defaults without changing layout code.
 
 ## Card presentation
 

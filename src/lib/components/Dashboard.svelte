@@ -1,5 +1,5 @@
 <script>
-	import { onMount, untrack, getContext } from 'svelte';
+	import { onMount, untrack, getContext, setContext } from 'svelte';
 	import { browser } from '$app/environment';
 	import { prefs } from '$lib/stores/prefs.js';
 	import { buildAppsFromConfig } from '$lib/apps.js';
@@ -10,7 +10,13 @@
 	import TileContextMenu from '$lib/components/TileContextMenu.svelte';
 	import SetupGuideModal from '$lib/components/SetupGuideModal.svelte';
 	import BookmarkEditor from '$lib/components/BookmarkEditor.svelte';
-	import SystemStats from '$lib/components/SystemStats.svelte';
+	import DashboardGrid from '$lib/dashboard/widgets/DashboardGrid.svelte';
+	import {
+		enabledDashboardWidgets,
+		moveDashboardWidget,
+		moveDashboardWidgetBefore,
+		setDashboardWidgetSpan
+	} from '$lib/dashboard/widgets/registry.js';
 	import { createTelemetryHistory } from '$lib/telemetryHistory.js';
 	import { recordOpen } from '$lib/launcher/frecency.js';
 	import { healthLine, healthLabel } from '$lib/health.js';
@@ -92,10 +98,14 @@
 	});
 	let activeTab = $state('portal');
 	let portalView = $state('apps');
+	// Widget arranging is its own Dashboard mode. The portal/bookmark Edit mode
+	// still closes when Dashboard is selected, keeping the two surfaces clear.
+	let dashboardEdit = $state(false);
 
 	function selectTab(tab) {
 		if (!availableTabs.includes(tab)) return;
 		if (tab === 'dashboard' && editMode) exitEditMode();
+		if (tab !== 'dashboard' && dashboardEdit) dashboardEdit = false;
 		activeTab = tab;
 		prefs.update((p) => ({ ...p, dashboardTab: tab }));
 	}
@@ -103,6 +113,27 @@
 	function selectPortalView(view) {
 		if (view === 'services' && !adminEnabled) return;
 		portalView = view === 'services' ? 'services' : 'apps';
+	}
+
+	function arrangeDashboardWidget(id, direction) {
+		prefs.update((p) => ({
+			...p,
+			dashboardWidgets: moveDashboardWidget(p.dashboardWidgets, id, direction)
+		}));
+	}
+
+	function reorderDashboardWidget(fromId, toId) {
+		prefs.update((p) => ({
+			...p,
+			dashboardWidgets: moveDashboardWidgetBefore(p.dashboardWidgets, fromId, toId)
+		}));
+	}
+
+	function resizeDashboardWidget(id, span) {
+		prefs.update((p) => ({
+			...p,
+			dashboardWidgets: setDashboardWidgetSpan(p.dashboardWidgets, id, span)
+		}));
 	}
 
 	// Migrate a saved top-level Services tab into Portal → Services once. The
@@ -147,12 +178,12 @@
 	);
 	const iconStyle = $derived($prefs.iconStyle || 'colored');
 	const openInNewTab = $derived($prefs.openInNewTab ?? false);
-	const enabledWidgets = $derived(new Set($prefs.enabledWidgets || ['weather', 'search']));
-	const systemStatsEnabled = $derived(adminEnabled && enabledWidgets.has('systemStats'));
+	const activeDashboardWidgets = $derived(enabledDashboardWidgets($prefs.dashboardWidgets));
 	// The telemetry widget unmounts when Portal is selected. Keep its last
-	// reading and rolling sparkline history here so Dashboard returns intact.
-	let telemetryStats = $state(null);
-	let telemetryHistory = $state(createTelemetryHistory());
+	// reading and rolling sparkline history above the widget mount so Dashboard
+	// returns intact. The context is also available to future widget modules.
+	const telemetry = $state({ stats: null, history: createTelemetryHistory() });
+	setContext('dashboard-telemetry', telemetry);
 	const inlineHealthLabels = $derived(adminEnabled && $prefs.inlineHealthLabels === true);
 	const categoryCardSizes = $derived($prefs.categoryCardSizes || {});
 	const categoryLayoutDefaults = $derived(siteConfig?.category_layouts || {});
@@ -696,6 +727,22 @@
 		return () => window.removeEventListener('keydown', onKey);
 	});
 
+	// Dashboard widget arranging follows the tab and closes on Escape, but is
+	// intentionally separate from the portal/bookmark edit mode.
+	$effect(() => {
+		if (activeTab !== 'dashboard' && dashboardEdit) dashboardEdit = false;
+	});
+	$effect(() => {
+		if (!browser || !dashboardEdit) return;
+		function onKey(e) {
+			if (e.key !== 'Escape' || e.defaultPrevented) return;
+			if (document.querySelector('[role="dialog"], [role="menu"], [aria-modal="true"]')) return;
+			dashboardEdit = false;
+		}
+		window.addEventListener('keydown', onKey);
+		return () => window.removeEventListener('keydown', onKey);
+	});
+
 	if (browser && $prefs && !$prefs.dashboardTab) {
 		// First visit: Portal is the primary surface.
 		prefs.update((p) => (p.dashboardTab ? p : { ...p, dashboardTab: 'portal' }));
@@ -754,6 +801,16 @@
 			title="Exit edit mode (Esc)"
 			aria-label="Done editing"
 		>Done</button>
+	{/if}
+	{#if activeTab === 'dashboard' && adminEnabled}
+		<button
+			type="button"
+			class="done-btn"
+			class:is-ghost={!dashboardEdit}
+			onclick={() => (dashboardEdit = !dashboardEdit)}
+			title={dashboardEdit ? 'Finish arranging widgets (Esc)' : 'Arrange dashboard widgets'}
+			aria-label={dashboardEdit ? 'Done arranging widgets' : 'Arrange dashboard widgets'}
+		>{dashboardEdit ? 'Done' : 'Edit widgets'}</button>
 	{/if}
 </div>
 
@@ -1025,16 +1082,25 @@
 	{/if}
 {:else if activeTab === 'dashboard' && adminEnabled}
 	<div class="tab-panel dashboard-panel" role="tabpanel" aria-label="Dashboard">
-		{#if systemStatsEnabled}
-			<div class="dashboard-telemetry">
-				<SystemStats bind:stats={telemetryStats} bind:history={telemetryHistory} />
-			</div>
+		{#if activeDashboardWidgets.length}
+			<DashboardGrid
+				widgets={activeDashboardWidgets}
+				editing={dashboardEdit}
+				onmove={arrangeDashboardWidget}
+				onreorder={reorderDashboardWidget}
+				onspan={resizeDashboardWidget}
+			/>
 		{:else}
 			<div class="empty-state">
-				<p>System telemetry is turned off. Enable it in Configure → Widgets.</p>
+				<p>No dashboard widgets are turned on. Enable one in Configure → Widgets.</p>
 			</div>
 		{/if}
 	</div>
+	{#if dashboardEdit}
+		<div class="edit-hint" role="status">
+			Drag widgets to reorder · choose a width · Configure → Widgets turns widgets on and off · Done or Esc finishes
+		</div>
+	{/if}
 {/if}
 
 {#if customizationEnabled && activeTab !== 'dashboard'}
@@ -1227,6 +1293,19 @@
 	.done-btn:active {
 		filter: brightness(0.95);
 	}
+	.done-btn.is-ghost {
+		border-color: var(--glass-border);
+		background: transparent;
+		color: var(--text-dim);
+		box-shadow: none;
+	}
+	.done-btn.is-ghost:hover,
+	.done-btn.is-ghost:focus-visible {
+		border-color: var(--text-dim);
+		background: var(--input-bg);
+		color: var(--text);
+		filter: none;
+	}
 	@media (max-width: 767px) {
 		.dash-toolbar {
 			flex-wrap: wrap;
@@ -1271,10 +1350,6 @@
 	.dashboard-panel {
 		padding-top: 0.35rem;
 		padding-bottom: 2rem;
-	}
-	.dashboard-telemetry {
-		display: flex;
-		justify-content: center;
 	}
 
 	.category-section {

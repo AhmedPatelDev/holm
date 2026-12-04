@@ -15,6 +15,14 @@
 	import { SEARCH_ON_FOCUS, searchOnFocus } from '$lib/searchOnFocus.js';
 	import { SEARCH_TRANSPARENCY, SEARCH_HINTS, searchTransparency, searchHints } from '$lib/searchLook.js';
 	import { SEARCH_ENGINES, effectiveSearchEngine } from '$lib/searchEngine.js';
+	import {
+		getDashboardWidget,
+		moveDashboardWidget as moveDashboardWidgetState,
+		resolveDashboardWidgets,
+		setDashboardWidgetEnabled as setDashboardWidgetEnabledState,
+		setDashboardWidgetSpan as setDashboardWidgetSpanState
+	} from '$lib/dashboard/widgets/registry.js';
+	import { WIDGET_SPAN_OPTIONS } from '$lib/dashboard/widgets/layout.js';
 	import { DEFAULT_CARD_SIZE, portalCategory } from '$lib/bookmarks.js';
 	import { CARD_SIZE_CHOICES } from '$lib/cardSizes.js';
 	import ConfigManager from '$lib/components/ConfigManager.svelte';
@@ -68,6 +76,7 @@
 	let categoryCardSizes = $state({ ...($prefs.categoryCardSizes || {}) });
 	let inlineHealthLabels = $state($prefs.inlineHealthLabels === true);
 	let telemetryMode = $state($prefs.telemetryMode === 'meters' ? 'meters' : 'numbers');
+	let dashboardWidgets = $state(resolveDashboardWidgets($prefs.dashboardWidgets));
 	let containerWidth = $state($prefs.containerWidth || 'wide');
 	let textScale = $state($prefs.textScale ?? 100);
 	let particlesEnabled = $state($prefs.particlesEnabled === true);
@@ -113,6 +122,7 @@
 		categoryCardSizes = { ...($prefs.categoryCardSizes || {}) };
 		inlineHealthLabels = $prefs.inlineHealthLabels === true;
 		telemetryMode = $prefs.telemetryMode === 'meters' ? 'meters' : 'numbers';
+		dashboardWidgets = resolveDashboardWidgets($prefs.dashboardWidgets);
 		containerWidth = $prefs.containerWidth || 'wide';
 		textScale = $prefs.textScale ?? 100;
 		particlesEnabled = $prefs.particlesEnabled === true;
@@ -257,6 +267,25 @@
 		prefs.update(p => ({ ...p, telemetryMode }));
 	}
 
+	function saveDashboardWidgets(next) {
+		dashboardWidgets = next;
+		prefs.update(p => ({ ...p, dashboardWidgets: next }));
+	}
+
+	function toggleDashboardWidget(id) {
+		const row = dashboardWidgets.find((widget) => widget.id === id);
+		if (!row) return;
+		saveDashboardWidgets(setDashboardWidgetEnabledState(dashboardWidgets, id, !row.enabled));
+	}
+
+	function moveDashboardWidget(id, direction) {
+		saveDashboardWidgets(moveDashboardWidgetState(dashboardWidgets, id, direction));
+	}
+
+	function setDashboardWidgetSpan(id, span) {
+		saveDashboardWidgets(setDashboardWidgetSpanState(dashboardWidgets, id, span));
+	}
+
 	function setContainerWidth(width) {
 		containerWidth = width;
 		prefs.update(p => ({ ...p, containerWidth: width }));
@@ -339,7 +368,7 @@
 
 	// Reset puts this panel back to its defaults: bookmarks (customApps) and
 	// the tile layout are left alone. The button offers Undo for a few seconds.
-	const RESET_KEYS = ['visibleApps', 'iconStyle', 'theme', 'glass', 'wallpaperEnabled', 'wallpaperId', 'openInNewTab', 'defaultLandingTab', 'searchEngine', 'searchEngineUrl', 'searchEngineParam', 'searchEngineName', 'searchEngineIcon', 'cardSize', 'categoryCardSizes', 'inlineHealthLabels', 'telemetryMode', 'containerWidth', 'textScale', 'particlesEnabled', 'particlesStyle', 'particlesInteractive'];
+	const RESET_KEYS = ['visibleApps', 'iconStyle', 'theme', 'glass', 'wallpaperEnabled', 'wallpaperId', 'openInNewTab', 'defaultLandingTab', 'searchEngine', 'searchEngineUrl', 'searchEngineParam', 'searchEngineName', 'searchEngineIcon', 'cardSize', 'categoryCardSizes', 'inlineHealthLabels', 'telemetryMode', 'dashboardWidgets', 'containerWidth', 'textScale', 'particlesEnabled', 'particlesStyle', 'particlesInteractive'];
 	let resetUndo = $state(null);
 	let resetUndoTimer;
 
@@ -347,7 +376,7 @@
 		resetUndo = Object.fromEntries(RESET_KEYS.map((k) => [k, $prefs[k]]));
 		clearTimeout(resetUndoTimer);
 		resetUndoTimer = setTimeout(() => (resetUndo = null), 8000);
-		prefs.update(p => ({ ...p, visibleApps: null, iconStyle: 'colored', theme: 'auto', glass: 'frosted', wallpaperEnabled: true, wallpaperId: null, openInNewTab: false, defaultLandingTab: 'last', searchEngine: 'default', searchEngineUrl: '', searchEngineParam: 'q', searchEngineName: '', searchEngineIcon: '', cardSize: DEFAULT_CARD_SIZE, categoryCardSizes: {}, inlineHealthLabels: false, telemetryMode: 'numbers', containerWidth: 'wide', textScale: 100, particlesEnabled: false, particlesStyle: 'constellation', particlesInteractive: true }));
+		prefs.update(p => ({ ...p, visibleApps: null, iconStyle: 'colored', theme: 'auto', glass: 'frosted', wallpaperEnabled: true, wallpaperId: null, openInNewTab: false, defaultLandingTab: 'last', searchEngine: 'default', searchEngineUrl: '', searchEngineParam: 'q', searchEngineName: '', searchEngineIcon: '', cardSize: DEFAULT_CARD_SIZE, categoryCardSizes: {}, inlineHealthLabels: false, telemetryMode: 'numbers', dashboardWidgets: null, containerWidth: 'wide', textScale: 100, particlesEnabled: false, particlesStyle: 'constellation', particlesInteractive: true }));
 		loadFromPrefs();
 	}
 
@@ -994,8 +1023,7 @@
 							{ key: 'searchTransparency', label: 'Transparency', options: SEARCH_TRANSPARENCY, fallback: searchTransparency(undefined, siteConfig?.search?.transparency) },
 							{ key: 'searchHints', label: 'Hints', options: SEARCH_HINTS, fallback: searchHints(undefined, siteConfig?.search?.hints) }
 						] },
-					...(siteConfig?.health?.enabled ? [{ id: 'health', name: 'App status', desc: 'A dot on tiles whose app is down or slow', icon: 'M3 12h4l3-8 4 16 3-8h4', on: healthDots, toggle: toggleHealthDots }] : []),
-					...(adminEnabled ? [{ id: 'systemStats', name: 'System Telemetry', desc: 'CPU, GPU and RAM usage for this host', icon: 'M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3M6 6h12v12H6z' }] : [])
+					...(siteConfig?.health?.enabled ? [{ id: 'health', name: 'App status', desc: 'A dot on tiles whose app is down or slow', icon: 'M3 12h4l3-8 4 16 3-8h4', on: healthDots, toggle: toggleHealthDots }] : [])
 				]}
 
 				<div class="settings">
@@ -1038,30 +1066,107 @@
 									{/each}
 								</div>
 							{/if}
-							{#if widget.id === 'systemStats' && on}
-								<div class="setting-subblock tight">
-									<div class="segmented" role="radiogroup" aria-label="Telemetry display">
-										<button
-											type="button"
-											role="radio"
-											aria-checked={telemetryMode === 'numbers'}
-											class="segmented-item"
-											class:is-active={telemetryMode === 'numbers'}
-											onclick={() => setTelemetryMode('numbers')}
-										>Percentages &amp; Bars</button>
-										<button
-											type="button"
-											role="radio"
-											aria-checked={telemetryMode === 'meters'}
-											class="segmented-item"
-											class:is-active={telemetryMode === 'meters'}
-											onclick={() => setTelemetryMode('meters')}
-										>Sparklines &amp; Values</button>
-									</div>
-								</div>
-							{/if}
 						{/each}
 					</section>
+
+					{#if adminEnabled}
+						<section class="settings-section">
+							<div class="settings-section-head">Dashboard widgets</div>
+							<div class="setting-hint dashboard-widgets-note">
+								Admin-only widgets on the Dashboard tab. Drag to reorder them there, or use the arrows here.
+							</div>
+							{#each dashboardWidgets as widget, index (widget.id)}
+								{@const definition = getDashboardWidget(widget.id)}
+								{#if definition}
+									<div class="setting-row">
+										<div class="setting-copy widget-copy">
+											<span class="widget-icon">
+												<svg viewBox="0 0 24 24" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={definition.icon} /></svg>
+											</span>
+											<div class="min-w-0">
+												<div class="setting-name">{definition.title}</div>
+												<div class="setting-hint">{definition.description}</div>
+											</div>
+										</div>
+										<div class="setting-control">
+											<div class="widget-order-buttons" role="group" aria-label="Order for {definition.title}">
+												<button
+													type="button"
+													class="widget-order-btn"
+													disabled={index === 0}
+													onclick={() => moveDashboardWidget(widget.id, -1)}
+													title="Move {definition.title} up"
+													aria-label="Move {definition.title} up"
+												>↑</button>
+												<button
+													type="button"
+													class="widget-order-btn"
+													disabled={index === dashboardWidgets.length - 1}
+													onclick={() => moveDashboardWidget(widget.id, 1)}
+													title="Move {definition.title} down"
+													aria-label="Move {definition.title} down"
+												>↓</button>
+											</div>
+											<button
+												class="bg-transparent border-none cursor-pointer p-0"
+												role="switch"
+												aria-checked={widget.enabled}
+												aria-label={definition.title}
+												onclick={() => toggleDashboardWidget(widget.id)}
+											>
+												<div class="w-9 h-5 rounded-full transition-colors duration-200 relative shrink-0 {widget.enabled ? 'bg-surface-toggle-on' : 'bg-surface-toggle-off'}">
+													<div class="absolute top-0.5 w-4 h-4 rounded-full bg-surface-toggle-knob shadow transition-transform duration-200 {widget.enabled ? 'translate-x-4' : 'translate-x-0.5'}"></div>
+												</div>
+											</button>
+										</div>
+									</div>
+									{#if widget.enabled}
+										<div class="setting-subblock tight">
+											<div class="widget-option-line">
+												<span class="setting-hint">Width</span>
+												<div class="segmented" role="radiogroup" aria-label="Width for {definition.title}">
+													{#each WIDGET_SPAN_OPTIONS as option (option.value)}
+														<button
+															type="button"
+															role="radio"
+															aria-checked={widget.span === option.value}
+															class="segmented-item"
+															class:is-active={widget.span === option.value}
+															title={option.label}
+															onclick={() => setDashboardWidgetSpan(widget.id, option.value)}
+														>{option.shortLabel}</button>
+													{/each}
+												</div>
+											</div>
+											{#if widget.id === 'system-telemetry'}
+												<div class="widget-option-line">
+													<span class="setting-hint">Display</span>
+													<div class="segmented" role="radiogroup" aria-label="Telemetry display">
+														<button
+															type="button"
+															role="radio"
+															aria-checked={telemetryMode === 'numbers'}
+															class="segmented-item"
+															class:is-active={telemetryMode === 'numbers'}
+															onclick={() => setTelemetryMode('numbers')}
+														>Percentages &amp; Bars</button>
+														<button
+															type="button"
+															role="radio"
+															aria-checked={telemetryMode === 'meters'}
+															class="segmented-item"
+															class:is-active={telemetryMode === 'meters'}
+															onclick={() => setTelemetryMode('meters')}
+														>Sparklines &amp; Values</button>
+													</div>
+												</div>
+											{/if}
+										</div>
+									{/if}
+								{/if}
+							{/each}
+						</section>
+					{/if}
 
 					{#if integrationWidgets.length}
 						<section class="settings-section">
@@ -1345,6 +1450,54 @@
 		flex: 1 1 0;
 		font-size: 0.7rem;
 		padding-inline: 0.45rem;
+	}
+	.dashboard-widgets-note {
+		margin-bottom: 0.45rem;
+	}
+	.widget-option-line {
+		display: flex;
+		align-items: center;
+		gap: 0.75rem;
+	}
+	.widget-option-line > .setting-hint {
+		flex: 0 0 auto;
+		margin: 0;
+		font-size: 0.62rem;
+		letter-spacing: 0.08em;
+		text-transform: uppercase;
+	}
+	.widget-option-line > .segmented {
+		flex: 1 1 auto;
+	}
+	.widget-order-buttons {
+		display: flex;
+		gap: 0.2rem;
+	}
+	.widget-order-btn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 1.45rem;
+		height: 1.45rem;
+		padding: 0;
+		border: 1px solid var(--glass-border);
+		border-radius: 0.4rem;
+		background: transparent;
+		color: var(--text-dim);
+		font: inherit;
+		font-size: 0.65rem;
+		line-height: 1;
+		cursor: pointer;
+		transition: color 140ms ease, border-color 140ms ease, background 140ms ease;
+	}
+	.widget-order-btn:hover:not(:disabled) {
+		border-color: var(--text-dim);
+		background: var(--input-bg);
+		color: var(--text);
+	}
+	.widget-order-btn:disabled {
+		opacity: 0.35;
+		cursor: default;
 	}
 	.widget-icon {
 		display: inline-flex;
