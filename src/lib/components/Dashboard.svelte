@@ -46,11 +46,11 @@
 
 	// ── Apps ────────────────────────────────────────────────────────────────
 	// Portal and Services are two views of the same authorized catalog: apps
-	// with `service: true` go to Services, everything else stays on Portal.
+	// with `service: true` go to the admin-only Services subtab; everything
+	// else stays on Apps.
+	const adminEnabled = $derived(siteConfig?.admin?.enabled === true);
 	const builtApps = $derived(buildAppsFromConfig(siteConfig?.apps));
 	const setupGuides = $derived(builtApps.setupGuides);
-	const serviceApps = $derived(builtApps.apps.filter((app) => app.service));
-	const hasServices = $derived(serviceApps.length > 0);
 	const clickActions = $derived(Object.fromEntries(builtApps.apps.map((a) => [a.id, a.onClick])));
 
 	// Group once, then split each category into the two tabs so they share the
@@ -73,20 +73,43 @@
 	);
 
 	// ── Tabs ────────────────────────────────────────────────────────────────
-	// General → Default landing tab can pin the page to one tab; otherwise it
-	// opens on whichever tab was last active. Services only exists while the
-	// user has an authorized service, so a stale saved choice falls back.
-	const availableTabs = $derived(hasServices ? ['bookmarks', 'portal', 'services'] : ['bookmarks', 'portal']);
+	// Bookmarks and Portal are the only top-level views. Apps and Services are
+	// admin-only subtabs of Portal. Services used to be a top-level tab, so old
+	// saved choices migrate into the matching Portal subtab.
+	const availableTabs = ['bookmarks', 'portal'];
 	const landingTab = $derived(
-		availableTabs.includes($prefs.defaultLandingTab) ? $prefs.defaultLandingTab : null
+		$prefs.defaultLandingTab === 'services'
+			? 'portal'
+			: availableTabs.includes($prefs.defaultLandingTab)
+				? $prefs.defaultLandingTab
+				: null
 	);
 	let activeTab = $state('bookmarks');
+	let portalView = $state('apps');
 
 	function selectTab(tab) {
 		if (!availableTabs.includes(tab)) return;
 		activeTab = tab;
 		prefs.update((p) => ({ ...p, dashboardTab: tab }));
 	}
+
+	function selectPortalView(view) {
+		if (view === 'services' && !adminEnabled) return;
+		portalView = view === 'services' ? 'services' : 'apps';
+	}
+
+	// Migrate a saved top-level Services tab into Portal → Services once. The
+	// old key is rewritten so later preference updates cannot re-open it.
+	$effect(() => {
+		if ($prefs.dashboardTab !== 'services') return;
+		const nextView = adminEnabled ? 'services' : 'apps';
+		if (untrack(() => portalView) !== nextView) portalView = nextView;
+		prefs.update((p) => (p.dashboardTab === 'services' ? { ...p, dashboardTab: 'portal' } : p));
+	});
+
+	$effect(() => {
+		if (!adminEnabled && untrack(() => portalView) !== 'apps') portalView = 'apps';
+	});
 
 	// Server prefs arrive after hydration; follow them unless the user has
 	// already clicked (in which case the click wrote the same value back).
@@ -109,7 +132,6 @@
 	);
 	const iconStyle = $derived($prefs.iconStyle || 'colored');
 	const openInNewTab = $derived($prefs.openInNewTab ?? false);
-	const adminEnabled = $derived(siteConfig?.admin?.enabled === true);
 	const enabledWidgets = $derived(new Set($prefs.enabledWidgets || ['weather', 'search']));
 	const systemStatsEnabled = $derived(adminEnabled && enabledWidgets.has('systemStats'));
 	const inlineHealthLabels = $derived(adminEnabled && $prefs.inlineHealthLabels === true);
@@ -145,7 +167,10 @@
 		bookmarkGroups.filter((group) => group.items.length || (editMode && group.name))
 	);
 	const bookmarkApps = $derived(bookmarks.map(bookmarkToApp));
-	const searchApps = $derived([...builtApps.apps, ...bookmarkApps]);
+	const searchApps = $derived([
+		...builtApps.apps.filter((app) => adminEnabled || !app.service),
+		...bookmarkApps
+	]);
 
 	async function api(path, options = {}) {
 		const res = await fetch(path, {
@@ -679,32 +704,44 @@
 </div>
 
 <div class="dash-toolbar">
-	<div class="tab-switcher" role="tablist" aria-label="Dashboard view">
-		<button
-			type="button"
-			role="tab"
-			aria-selected={activeTab === 'bookmarks'}
-			class="tab-pill"
-			class:is-active={activeTab === 'bookmarks'}
-			onclick={() => selectTab('bookmarks')}
-		>Bookmarks</button>
-		<button
-			type="button"
-			role="tab"
-			aria-selected={activeTab === 'portal'}
-			class="tab-pill"
-			class:is-active={activeTab === 'portal'}
-			onclick={() => selectTab('portal')}
-		>Portal</button>
-		{#if hasServices}
+	<div class="tab-stack">
+		<div class="tab-switcher" role="tablist" aria-label="Dashboard view">
 			<button
 				type="button"
 				role="tab"
-				aria-selected={activeTab === 'services'}
+				aria-selected={activeTab === 'bookmarks'}
 				class="tab-pill"
-				class:is-active={activeTab === 'services'}
-				onclick={() => selectTab('services')}
-			>Services</button>
+				class:is-active={activeTab === 'bookmarks'}
+				onclick={() => selectTab('bookmarks')}
+			>Bookmarks</button>
+			<button
+				type="button"
+				role="tab"
+				aria-selected={activeTab === 'portal'}
+				class="tab-pill"
+				class:is-active={activeTab === 'portal'}
+				onclick={() => selectTab('portal')}
+			>Portal</button>
+		</div>
+		{#if activeTab === 'portal' && adminEnabled}
+			<div class="subtab-switcher" role="tablist" aria-label="Portal view">
+				<button
+					type="button"
+					role="tab"
+					aria-selected={portalView === 'apps'}
+					class="tab-pill"
+					class:is-active={portalView === 'apps'}
+					onclick={() => selectPortalView('apps')}
+				>Apps</button>
+				<button
+					type="button"
+					role="tab"
+					aria-selected={portalView === 'services'}
+					class="tab-pill"
+					class:is-active={portalView === 'services'}
+					onclick={() => selectPortalView('services')}
+				>Services</button>
+			</div>
 		{/if}
 	</div>
 	{#if customizationEnabled && editMode}
@@ -956,9 +993,11 @@
 		{/if}
 	</div>
 {:else if activeTab === 'portal'}
-	{@render appPanel(portalGroups, 'Portal', 'No apps are configured for your account.')}
-{:else}
-	{@render appPanel(serviceGroups, 'Services', 'No services are configured for your account.')}
+	{#if adminEnabled && portalView === 'services'}
+		{@render appPanel(serviceGroups, 'Portal services', 'No services are configured for your account.')}
+	{:else}
+		{@render appPanel(portalGroups, 'Portal apps', 'No apps are configured for your account.')}
+	{/if}
 {/if}
 
 {#if customizationEnabled}
@@ -1023,10 +1062,30 @@
 	.dash-toolbar .tab-switcher {
 		margin: 0;
 	}
+	.tab-stack {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: 0.55rem;
+	}
+	.subtab-switcher {
+		display: flex;
+		justify-content: center;
+		gap: 0.15rem;
+		width: fit-content;
+		padding: 0.15rem;
+		border-radius: 9999px;
+		border: 1px solid var(--glass-border);
+		background: color-mix(in srgb, var(--input-bg) 62%, transparent);
+	}
+	.subtab-switcher .tab-pill {
+		font-size: 0.66rem;
+		padding: 0.28rem 0.85rem;
+	}
 	.done-btn {
 		position: absolute;
 		right: 0;
-		top: 50%;
+		top: 1rem;
 		transform: translateY(-50%);
 		font: inherit;
 		font-size: 0.72rem;
@@ -1485,12 +1544,11 @@
 	}
 	.system-stats-row {
 		display: flex;
-		justify-content: flex-end;
+		justify-content: center;
 		margin: -1.15rem 0 1.25rem;
 	}
 	@media (max-width: 767px) {
 		.system-stats-row {
-			justify-content: center;
 			margin: -0.75rem 0 1rem;
 		}
 	}

@@ -220,8 +220,12 @@ export async function getClientConfig({ authenticated = true, user = null } = {}
 		};
 	}
 
-	const visibleApps = getAppsConfig().filter((app) => canSeeApp(app, user));
 	const admin = isAdmin(user);
+	// Services are an admin-only view of the catalog. Keep them out of the
+	// client payload entirely for everyone else, not just out of the nav.
+	const visibleApps = getAppsConfig().filter(
+		(app) => canSeeApp(app, user) && (admin || app.service !== true)
+	);
 	return {
 		branding: getBranding(),
 		auth: { ...auth, password_change_url: config.auth?.password_change_url || null },

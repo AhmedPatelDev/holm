@@ -205,7 +205,7 @@ Leave it blank or omit it to disable the check. An HTTP target is online on any 
 
 ## Card presentation
 
-Portal and Services cards share a global **Card size** (Small, Medium, Wide) in Configure → Appearance. Two independent layers can refine that without changing the theme:
+Portal **Apps** cards and the admin-only **Services** subtab share a global **Card size** (Small, Medium, Wide) in Configure → Appearance. Services lives inside Portal, alongside Apps, and is visible only to members of the `admins` group; everyone else sees Apps directly. Two independent layers can refine the card size without changing the theme:
 
 - **Per category.** The same Appearance tab lists every detected Portal category with a `Default`, `Small`, `Compact Module`, `Medium`, or `Wide` dropdown. The choice is stored per user in `holm.db`. A server-wide default can be set in `config.yml`:
 

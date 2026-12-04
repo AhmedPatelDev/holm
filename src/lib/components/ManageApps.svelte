@@ -37,10 +37,10 @@
 	const { apps: catalogApps } = buildAppsFromConfig(siteConfig?.apps);
 
 	const defaultAppIds = catalogApps.filter((a) => a.default !== false).map((a) => a.id);
-	// Services is only offered as a landing tab when the user can see one.
-	const hasServices = catalogApps.some((app) => app.service);
+	// Services is now an admin-only subtab of Portal, so old `services`
+	// landing prefs resolve to Portal instead of a missing top-level tab.
 	function landingPref(value) {
-		return value === 'services' && !hasServices ? 'last' : value || 'last';
+		return value === 'services' ? 'portal' : value || 'last';
 	}
 
 	let { open = $bindable(false) } = $props();
@@ -379,7 +379,6 @@
 	const landingTabs = [
 		{ id: 'bookmarks', label: 'Bookmarks' },
 		{ id: 'portal', label: 'Portal' },
-		...(hasServices ? [{ id: 'services', label: 'Services' }] : []),
 		{ id: 'last', label: 'Last Active' }
 	];
 
@@ -1046,7 +1045,7 @@
 											class="segmented-item"
 											class:is-active={telemetryMode === 'numbers'}
 											onclick={() => setTelemetryMode('numbers')}
-										>Percentages &amp; Values</button>
+										>Percentages &amp; Bars</button>
 										<button
 											type="button"
 											role="radio"
@@ -1054,7 +1053,7 @@
 											class="segmented-item"
 											class:is-active={telemetryMode === 'meters'}
 											onclick={() => setTelemetryMode('meters')}
-										>Meters &amp; Sparklines</button>
+										>Sparklines &amp; Values</button>
 									</div>
 								</div>
 							{/if}

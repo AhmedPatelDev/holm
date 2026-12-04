@@ -6,14 +6,16 @@
 
 	const POLL = 4_000;
 	const HISTORY = 24;
-	const SPARK_W = 54;
-	const SPARK_H = 14;
+	const SPARK_W = 56;
+	const SPARK_H = 16;
 
 	let stats = $state(null);
 	let failed = $state(false);
 	let history = $state({ cpu: [], gpu: [], ram: [] });
 
-	const mode = $derived($prefs.telemetryMode === 'meters' ? 'meters' : 'numbers');
+	// Keep the stored values (`numbers` / `meters`) for backward compatibility,
+	// but name the two presentations after what they actually render.
+	const mode = $derived($prefs.telemetryMode === 'meters' ? 'sparklines' : 'bars');
 
 	function pushHistory(key, value) {
 		if (!Number.isFinite(value)) return;
@@ -81,52 +83,75 @@
 		if (!ram) return 'RAM';
 		return `${ram.usedGb} GB used of ${ram.totalGb} GB`;
 	});
+
+	const gpuUsage = $derived.by(() => {
+		const gpu = stats?.gpu;
+		if (!gpu?.available) return '';
+		if (!Number.isFinite(gpu.memoryUsed) || !Number.isFinite(gpu.memoryTotal)) return '';
+		return `${gb(gpu.memoryUsed)} / ${gb(gpu.memoryTotal)} GB`;
+	});
+	const ramUsage = $derived.by(() => {
+		const ram = stats?.ram;
+		if (!ram || !Number.isFinite(ram.usedGb) || !Number.isFinite(ram.totalGb)) return '';
+		return `${ram.usedGb} / ${ram.totalGb} GB`;
+	});
+	const gpuAria = $derived(gpuUsage ? `${gpuTitle}, ${gpuUsage}` : gpuTitle);
+	const ramAria = $derived(ramUsage ? `RAM ${percent(stats?.ram?.percent)}, ${ramUsage}` : ramTitle);
 </script>
 
 {#if stats}
-	<div class="system-stats" class:is-meters={mode === 'meters'} role="group" aria-label="System telemetry">
+	<div class="system-stats" class:is-sparklines={mode === 'sparklines'} role="group" aria-label="System telemetry">
 		<span class="stat" title={cpuTitle}>
 			<span class="label">CPU</span>
 			<span class="value">{percent(stats.cpu?.percent)}</span>
-			{#if mode === 'meters'}
+			{#if mode === 'bars'}
 				<span class="meter" aria-hidden="true"><span class="meter-fill" style={`width: ${width(stats.cpu?.percent)}%`}></span></span>
-				{#if history.cpu.length > 1}
-					<svg class="spark" viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} aria-hidden="true">
-						<polyline points={sparkPoints(history.cpu)} />
-					</svg>
-				{/if}
+			{:else if history.cpu.length > 1}
+				<svg class="spark" viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} aria-hidden="true">
+					<polyline points={sparkPoints(history.cpu)} />
+				</svg>
 			{/if}
 		</span>
 		<span class="divider" aria-hidden="true"></span>
-		<span class="stat" title={gpuTitle}>
+		<button
+			type="button"
+			class="stat"
+			class:has-usage={!!gpuUsage}
+			aria-label={gpuUsage ? gpuAria : undefined}
+		>
 			<span class="label">GPU</span>
 			<span class="value">{stats.gpu?.available ? percent(stats.gpu.utilization) : '—'}</span>
-			{#if mode === 'meters' && stats.gpu?.available}
+			{#if mode === 'bars' && stats.gpu?.available}
 				<span class="meter" aria-hidden="true"><span class="meter-fill" style={`width: ${width(stats.gpu.utilization)}%`}></span></span>
-				{#if history.gpu.length > 1}
-					<svg class="spark" viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} aria-hidden="true">
-						<polyline points={sparkPoints(history.gpu)} />
-					</svg>
-				{/if}
+			{:else if mode === 'sparklines' && stats.gpu?.available && history.gpu.length > 1}
+				<svg class="spark" viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} aria-hidden="true">
+					<polyline points={sparkPoints(history.gpu)} />
+				</svg>
 			{/if}
-			{#if stats.gpu?.available && Number.isFinite(stats.gpu.memoryUsed) && Number.isFinite(stats.gpu.memoryTotal)}
-				<span class="sub">{gb(stats.gpu.memoryUsed)}/{gb(stats.gpu.memoryTotal)} GB</span>
+			{#if gpuUsage}
+				<span class="usage-popover" aria-hidden="true">{gpuUsage}</span>
 			{/if}
-		</span>
+		</button>
 		<span class="divider" aria-hidden="true"></span>
-		<span class="stat" title={ramTitle}>
+		<button
+			type="button"
+			class="stat"
+			class:has-usage={!!ramUsage}
+			aria-label={ramUsage ? ramAria : undefined}
+		>
 			<span class="label">RAM</span>
 			<span class="value">{percent(stats.ram?.percent)}</span>
-			{#if mode === 'meters'}
+			{#if mode === 'bars'}
 				<span class="meter" aria-hidden="true"><span class="meter-fill" style={`width: ${width(stats.ram?.percent)}%`}></span></span>
-				{#if history.ram.length > 1}
-					<svg class="spark" viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} aria-hidden="true">
-						<polyline points={sparkPoints(history.ram)} />
-					</svg>
-				{/if}
+			{:else if history.ram.length > 1}
+				<svg class="spark" viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} aria-hidden="true">
+					<polyline points={sparkPoints(history.ram)} />
+				</svg>
 			{/if}
-			<span class="sub">{stats.ram?.usedGb ?? '—'}/{stats.ram?.totalGb ?? '—'} GB</span>
-		</span>
+			{#if ramUsage}
+				<span class="usage-popover" aria-hidden="true">{ramUsage}</span>
+			{/if}
+		</button>
 	</div>
 {:else if failed}
 	<div class="system-stats is-failed" role="status">System telemetry unavailable</div>
@@ -134,6 +159,7 @@
 
 <style>
 	.system-stats {
+		position: relative;
 		display: inline-flex;
 		align-items: center;
 		gap: 0.6rem;
@@ -151,10 +177,27 @@
 		white-space: nowrap;
 	}
 	.stat {
+		appearance: none;
+		position: relative;
 		display: inline-flex;
-		align-items: baseline;
+		align-items: center;
 		gap: 0.3rem;
 		min-width: 0;
+		margin: 0;
+		padding: 0;
+		border: 0;
+		background: none;
+		color: inherit;
+		font: inherit;
+		text-align: inherit;
+	}
+	.stat.has-usage {
+		cursor: help;
+	}
+	.stat.has-usage:focus-visible {
+		outline: 1px solid var(--accent);
+		outline-offset: 3px;
+		border-radius: 4px;
 	}
 	.label {
 		color: var(--text-dim);
@@ -167,27 +210,19 @@
 		font-weight: 600;
 		font-variant-numeric: tabular-nums;
 	}
-	.sub {
-		color: var(--text-dim);
-		font-size: 0.6rem;
-		font-variant-numeric: tabular-nums;
-	}
 	.divider {
 		width: 1px;
 		height: 0.85rem;
 		background: var(--divider);
 		flex: 0 0 auto;
 	}
-	.is-meters {
+	.is-sparklines {
 		gap: 0.75rem;
-	}
-	.is-meters .stat {
-		align-items: center;
 	}
 	.meter {
 		display: inline-block;
-		width: 2.4rem;
-		height: 4px;
+		width: 3.5rem;
+		height: 0.375rem;
 		border-radius: 9999px;
 		background: var(--toggle-off);
 		overflow: hidden;
@@ -207,8 +242,8 @@
 		background: #38bdf8;
 	}
 	.spark {
-		width: 54px;
-		height: 14px;
+		width: 3.5rem;
+		height: 1rem;
 		flex: 0 0 auto;
 		overflow: visible;
 	}
@@ -226,6 +261,47 @@
 	.stat:nth-child(5) .spark polyline {
 		stroke: #38bdf8;
 	}
+	.usage-popover {
+		position: absolute;
+		top: calc(100% + 0.5rem);
+		left: 50%;
+		z-index: 30;
+		transform: translate(-50%, -0.15rem);
+		padding: 0.3rem 0.55rem;
+		border: 1px solid var(--glass-border);
+		border-radius: 0.45rem;
+		background: var(--glass-menu-bg, var(--input-bg));
+		box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+		backdrop-filter: blur(12px);
+		-webkit-backdrop-filter: blur(12px);
+		color: var(--text);
+		font-size: 0.6rem;
+		font-weight: 500;
+		font-variant-numeric: tabular-nums;
+		letter-spacing: 0.02em;
+		opacity: 0;
+		visibility: hidden;
+		pointer-events: none;
+		transition: opacity 140ms ease, transform 140ms ease, visibility 140ms;
+	}
+	.usage-popover::before {
+		content: '';
+		position: absolute;
+		top: -4px;
+		left: 50%;
+		width: 7px;
+		height: 7px;
+		transform: translateX(-50%) rotate(45deg);
+		border-top: 1px solid var(--glass-border);
+		border-left: 1px solid var(--glass-border);
+		background: inherit;
+	}
+	.stat.has-usage:hover .usage-popover,
+	.stat.has-usage:focus .usage-popover {
+		opacity: 1;
+		visibility: visible;
+		transform: translate(-50%, 0);
+	}
 	.is-failed {
 		color: var(--text-dim);
 	}
@@ -235,14 +311,8 @@
 			padding: 0.28rem 0.55rem;
 			font-size: 0.6rem;
 		}
-		.sub {
-			display: none;
-		}
-		.is-meters {
+		.is-sparklines {
 			gap: 0.5rem;
-		}
-		.is-meters .spark {
-			display: none;
 		}
 	}
 </style>
