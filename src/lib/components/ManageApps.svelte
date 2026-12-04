@@ -21,7 +21,6 @@
 		setDashboardWidgetEnabled as setDashboardWidgetEnabledState,
 		setDashboardWidgetSpan as setDashboardWidgetSpanState
 	} from '$lib/dashboard/widgets/registry.js';
-	import { WIDGET_SPAN_OPTIONS } from '$lib/dashboard/widgets/layout.js';
 	import { DEFAULT_CARD_SIZE, portalCategory } from '$lib/bookmarks.js';
 	import { CARD_SIZE_CHOICES } from '$lib/cardSizes.js';
 	import ConfigManager from '$lib/components/ConfigManager.svelte';
@@ -52,11 +51,16 @@
 
 	let { open = $bindable(false) } = $props();
 
-	let activeTab = $state('appearance');
-	// ConfigManager reports its draft state so the modal header can offer the
-	// persistent Save Config button while there is something to write.
+	let activeTab = $state('general');
+	// ConfigManager reports its draft state so the workspace header and bottom
+	// save bar can offer Discard / Save Changes while there is something to write.
 	let configManager = $state(null);
 	let configState = $state(null);
+	let serviceWidgetsPanel = $state(null);
+
+	const CONFIG_TABS = new Set(['apps', 'server', 'yaml']);
+	const ADMIN_TABS = new Set(['apps', 'integrations', 'caddy', 'server', 'yaml']);
+	const isConfigTab = $derived(CONFIG_TABS.has(activeTab));
 	let visibleSet = $state(new Set($prefs.visibleApps || defaultAppIds));
 	let iconStyle = $state($prefs.iconStyle || 'colored');
 	let theme = $state($prefs.theme || 'auto');
@@ -74,16 +78,10 @@
 	let inlineHealthLabels = $state($prefs.inlineHealthLabels === true);
 	let telemetryMode = $state($prefs.telemetryMode === 'meters' ? 'meters' : 'numbers');
 	let dashboardWidgets = $state(resolveDashboardWidgets($prefs.dashboardWidgets));
-	// Service widget rows are preserved in the saved layout but configured in
-	// Integrations, so this static list skips them when numbering arrows.
+	// Built-in Dashboard widgets (System Telemetry, Service Health) are
+	// configured exclusively inside Admin → Dashboard & Integrations.
 	const visibleDashboardWidgets = $derived(
 		dashboardWidgets.filter((widget) => getDashboardWidget(widget.id))
-	);
-	const telemetryWidgetEnabled = $derived(
-		dashboardWidgets.find((widget) => widget.id === 'system-telemetry')?.enabled !== false
-	);
-	const serviceHealthWidgetEnabled = $derived(
-		dashboardWidgets.find((widget) => widget.id === 'service-health')?.enabled !== false
 	);
 	let containerWidth = $state($prefs.containerWidth || 'wide');
 	let textScale = $state($prefs.textScale ?? 100);
@@ -161,19 +159,29 @@
 		configState = state;
 	}
 
-	// Switching tabs unmounts the current panel, so it asks too.
+	// Switching tabs unmounts non-config panels, so ask before dropping unsaved
+	// work. Switching between Apps & Services, Server & Features, and Raw YAML
+	// keeps ConfigManager mounted so the shared config.yml draft stays intact.
 	function selectTab(id) {
-		if (id !== activeTab && !confirmDiscardUnsaved()) return;
-		if (id !== 'config') configState = null;
+		if (id === activeTab) return;
+		if (ADMIN_TABS.has(id) && !adminEnabled) return;
+		if (!ADMIN_TABS.has(id) && !customizationEnabled) return;
+		const stayingInConfig = CONFIG_TABS.has(activeTab) && CONFIG_TABS.has(id);
+		if (!stayingInConfig && !confirmDiscardUnsaved()) return;
+		if (!CONFIG_TABS.has(id)) configState = null;
 		activeTab = id;
 	}
 
-	// Close on Escape while the modal is open
+	// Close on Escape while the modal is open (close the app slide-over drawer first)
 	$effect(() => {
 		if (!browser || !open) return;
 		function onKey(e) {
 			if (e.key === 'Escape') {
 				e.preventDefault();
+				if (isConfigTab && configState?.drawerOpen) {
+					configManager?.closeDrawer();
+					return;
+				}
 				requestClose();
 			}
 		}
@@ -282,12 +290,6 @@
 
 	function setDashboardWidgetEnabled(id, enabled) {
 		saveDashboardWidgets(setDashboardWidgetEnabledState(dashboardWidgets, id, enabled));
-	}
-
-	function toggleDashboardWidget(id) {
-		const row = dashboardWidgets.find((widget) => widget.id === id);
-		if (!row) return;
-		setDashboardWidgetEnabled(id, !row.enabled);
 	}
 
 	function moveDashboardWidget(id, direction) {
@@ -414,25 +416,70 @@
 		{ id: 'starfield', label: 'Starfield' }
 	];
 
-	// One list for both the desktop sidebar and the mobile tab strip. Config
-	// is last and only appears for admins; the user tabs need customization.
-	const tabs = $derived([
-		...(customizationEnabled
+	// Strict separation between USER preferences and ADMIN infrastructure tabs.
+	const userTabs = $derived(
+		customizationEnabled
 			? [
-					{ id: 'general', label: 'General', svg: '<path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M1 14h6"/><path d="M9 8h6"/><path d="M17 16h6"/>' },
-					{ id: 'appearance', label: 'Appearance', svg: '<circle cx="12" cy="12" r="3"/><path d="M12 1v2m0 18v-2M4.22 4.22l1.42 1.42m12.72 12.72-1.42-1.42M1 12h2m18 0h-2M4.22 19.78l1.42-1.42M18.36 5.64l-1.42 1.42"/>' },
-					{ id: 'widgets', label: 'Widgets', svg: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/>' }
+					{
+						id: 'general',
+						label: 'General',
+						subtitle: 'Personal landing tab, link behavior, and web search defaults.',
+						svg: '<path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M1 14h6"/><path d="M9 8h6"/><path d="M17 16h6"/>'
+					},
+					{
+						id: 'appearance',
+						label: 'Appearance',
+						subtitle: 'Theme, glass surface, layout density, ambience, and wallpaper.',
+						svg: '<circle cx="12" cy="12" r="3"/><path d="M12 1v2m0 18v-2M4.22 4.22l1.42 1.42m12.72 12.72-1.42-1.42M1 12h2m18 0h-2M4.22 19.78l1.42-1.42M18.36 5.64l-1.42 1.42"/>'
+					},
+					{
+						id: 'widgets',
+						label: 'Page Widgets',
+						subtitle: 'Toggle personal page chrome like Clock, Weather, Search, and App status.',
+						svg: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/>'
+					}
 				]
-			: []),
-		...(adminEnabled
+			: []
+	);
+	const adminTabs = $derived(
+		adminEnabled
 			? [
-					{ id: 'integrations', label: 'Integrations', svg: '<path d="M9 2v6"/><path d="M15 2v6"/><path d="M12 17v5"/><path d="M5 8h14a2 2 0 0 1 2 2v3a5 5 0 0 1-5 5H8a5 5 0 0 1-5-5v-3a2 2 0 0 1 2-2z"/>' },
-					{ id: 'caddy', label: 'Caddy', svg: '<rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7.5" cy="7" r="1" fill="currentColor" stroke="none"/><circle cx="7.5" cy="17" r="1" fill="currentColor" stroke="none"/><path d="M11 7h6M11 17h6"/>' },
-					{ id: 'config', label: 'Config', svg: '<path d="M4 7h16M4 12h16M4 17h16"/><circle cx="8" cy="7" r="2" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="2" fill="currentColor" stroke="none"/><circle cx="10" cy="17" r="2" fill="currentColor" stroke="none"/>' }
+					{
+						id: 'apps',
+						label: 'Apps & Services',
+						subtitle: 'Manage Portal apps, backend services, health checks, and per-app Caddy routes.',
+						svg: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>'
+					},
+					{
+						id: 'integrations',
+						label: 'Dashboard & Integrations',
+						subtitle: 'Configure built-in Dashboard widgets and external service integrations.',
+						svg: '<path d="M9 2v6"/><path d="M15 2v6"/><path d="M12 17v5"/><path d="M5 8h14a2 2 0 0 1 2 2v3a5 5 0 0 1-5 5H8a5 5 0 0 1-5-5v-3a2 2 0 0 1 2-2z"/>'
+					},
+					{
+						id: 'caddy',
+						label: 'Caddy',
+						subtitle: 'Base Caddyfile editor, Admin API connection, and live reload pipeline.',
+						svg: '<rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><circle cx="7.5" cy="7" r="1" fill="currentColor" stroke="none"/><circle cx="7.5" cy="17" r="1" fill="currentColor" stroke="none"/><path d="M11 7h6M11 17h6"/>'
+					},
+					{
+						id: 'server',
+						label: 'Server & Features',
+						subtitle: 'Global web search defaults and server-wide feature switches.',
+						svg: '<path d="M4 7h16M4 12h16M4 17h16"/><circle cx="8" cy="7" r="2" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="2" fill="currentColor" stroke="none"/><circle cx="10" cy="17" r="2" fill="currentColor" stroke="none"/>'
+					},
+					{
+						id: 'yaml',
+						label: 'Raw YAML',
+						subtitle: 'Direct config.yml editor with schema validation and backup status.',
+						svg: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>'
+					}
 				]
-			: [])
-	]);
-	const firstTab = customizationEnabled ? 'appearance' : adminEnabled ? 'config' : 'general';
+			: []
+	);
+	const tabs = $derived([...userTabs, ...adminTabs]);
+	const activeTabMeta = $derived(tabs.find((t) => t.id === activeTab) || null);
+	const firstTab = customizationEnabled ? 'general' : adminEnabled ? 'apps' : 'general';
 
 </script>
 
@@ -447,94 +494,178 @@
 	<div
 		use:portal
 		use:dialog={{ label: 'Configure', onclose: requestClose }}
-		class="fixed inset-0 modal-veil flex items-center justify-center z-[100] p-4"
+		class="fixed inset-0 modal-veil flex items-center justify-center z-[100] p-3 max-md:p-0"
 	>
 		<div
-			class="configure-card glass-card rounded-2xl w-[96vw] h-[92vh] md:w-[92vw] md:max-w-[1400px] md:h-[86vh] md:max-h-[900px] max-md:rounded-xl overflow-hidden animate-modal-enter shadow-theme relative flex flex-col"
+			class="configure-card glass-card rounded-2xl w-[96vw] h-[94vh] max-w-[1680px] max-md:w-screen max-md:h-screen max-md:rounded-none overflow-hidden animate-modal-enter shadow-theme relative flex"
 		>
-			<!-- Header strip -->
-			<div class="shrink-0 flex items-center justify-between gap-3 px-4 py-3 border-b border-border-card">
-				<div class="flex items-center gap-2.5 min-w-0">
-					<span class="text-[0.82rem] font-semibold text-content">Configure</span>
-					{#if activeTab === 'config' && configState?.hasChanges}
-						<span class="text-[0.6rem] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-surface-input text-content-dim border border-border-card">Unsaved</span>
+			<!-- Fixed Left Navigation Sidebar (desktop) -->
+			<aside class="w-64 shrink-0 border-r border-border-card flex flex-col max-md:hidden">
+				<div class="shrink-0 flex items-center justify-between gap-2 px-5 py-4 border-b border-border-card">
+					<span class="text-[0.9rem] font-semibold tracking-tight text-content">Configure</span>
+					{#if adminEnabled}
+						<span class="text-[0.58rem] font-mono uppercase tracking-wider px-2 py-0.5 rounded-full bg-surface-input text-content-dim border border-border-card">Admin</span>
 					{/if}
 				</div>
-				<div class="flex items-center gap-2 shrink-0">
-					{#if activeTab === 'config' && configState?.hasChanges}
+
+				<nav class="flex-1 min-h-0 overflow-y-auto px-3 py-4 flex flex-col gap-5" aria-label="Configure sections">
+					{#if userTabs.length > 0}
+						<div class="flex flex-col gap-0.5">
+							<div class="text-[0.62rem] font-bold uppercase tracking-[0.2em] text-content-dim px-3 pb-1.5">User</div>
+							{#each userTabs as tab (tab.id)}
+								<button
+									type="button"
+									class="flex items-center gap-2.5 w-full px-3 py-2.5 rounded-lg border-none cursor-pointer transition-all duration-150 text-left {activeTab === tab.id ? 'bg-surface-card-strong text-content' : 'bg-transparent text-content-dim hover:bg-surface-card-hover hover:text-content'}"
+									aria-current={activeTab === tab.id ? 'page' : undefined}
+									onclick={() => selectTab(tab.id)}
+								>
+									<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="w-4 h-4 shrink-0">{@html tab.svg}</svg>
+									<span class="text-[0.8rem] font-medium truncate">{tab.label}</span>
+								</button>
+							{/each}
+						</div>
+					{/if}
+
+					{#if adminTabs.length > 0}
+						<div class="flex flex-col gap-0.5">
+							<div class="text-[0.62rem] font-bold uppercase tracking-[0.2em] text-content-dim px-3 pb-1.5">Admin</div>
+							{#each adminTabs as tab (tab.id)}
+								<button
+									type="button"
+									class="flex items-center justify-between gap-2 w-full px-3 py-2.5 rounded-lg border-none cursor-pointer transition-all duration-150 text-left {activeTab === tab.id ? 'bg-surface-card-strong text-content' : 'bg-transparent text-content-dim hover:bg-surface-card-hover hover:text-content'}"
+									aria-current={activeTab === tab.id ? 'page' : undefined}
+									onclick={() => selectTab(tab.id)}
+								>
+									<span class="flex items-center gap-2.5 min-w-0">
+										<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="w-4 h-4 shrink-0">{@html tab.svg}</svg>
+										<span class="text-[0.8rem] font-medium truncate">{tab.label}</span>
+									</span>
+									{#if CONFIG_TABS.has(tab.id) && configState?.hasChanges}
+										<span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" title="Unsaved changes"></span>
+									{/if}
+								</button>
+							{/each}
+						</div>
+					{/if}
+				</nav>
+
+				<div class="shrink-0 px-3 py-3 border-t border-border-card">
+					{#if customizationEnabled}
+						{#if resetUndo}
+							<button
+								type="button"
+								class="text-[0.72rem] text-content bg-transparent border-none cursor-pointer underline underline-offset-2 font-mono px-3"
+								onclick={undoResetDefaults}
+							>Undo reset</button>
+						{:else}
+							<button
+								type="button"
+								class="text-[0.72rem] text-content-dim bg-transparent border-none cursor-pointer hover:text-content transition-colors font-mono px-3"
+								onclick={resetDefaults}
+							>Reset defaults</button>
+						{/if}
+					{/if}
+					{#if version}
+						<div class="version-line mt-1.5">{@render versionLinks()}</div>
+					{/if}
+				</div>
+			</aside>
+
+			<!-- Right Content Workspace -->
+			<div class="flex-1 min-w-0 min-h-0 flex flex-col">
+				<!-- Mobile: compact title + horizontal tab strip -->
+				<div class="hidden max-md:flex shrink-0 flex-col border-b border-border-card">
+					<div class="flex items-center justify-between gap-2 px-4 pt-3 pb-2">
+						<div class="flex items-center gap-2 min-w-0">
+							<span class="text-[0.88rem] font-semibold text-content">Configure</span>
+							{#if isConfigTab && configState?.hasChanges}
+								<span class="text-[0.58rem] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-surface-input text-content-dim border border-border-card">Unsaved</span>
+							{/if}
+						</div>
 						<button
 							type="button"
-							class="px-3 py-1.5 rounded-lg border border-border-card bg-surface-input text-content text-[0.72rem] font-medium cursor-pointer hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed transition"
-							disabled={!configState?.canSave}
-							onclick={() => configManager?.saveConfig()}
-						>
-							{configState?.saving ? 'Saving…' : 'Save Config'}
-						</button>
-					{/if}
-					<button
-						class="bg-transparent border-none text-content-dim text-2xl cursor-pointer leading-none hover:text-content w-6 h-6 flex items-center justify-center"
-						onclick={requestClose}
-						aria-label="Close"
-					>&times;</button>
-				</div>
-			</div>
-
-			<!-- Mobile: horizontal tabs -->
-			<div class="hidden max-md:flex shrink-0 px-3 pt-2 pb-1 gap-1 border-b border-border-card overflow-x-auto items-center">
-				{#each tabs as tab (tab.id)}
-					<button
-						class="flex-1 min-w-fit px-2.5 py-2.5 rounded-lg border-none cursor-pointer text-center text-[0.75rem] font-medium transition-all duration-150 {activeTab === tab.id ? 'bg-surface-card-strong text-content' : 'bg-transparent text-content-dim'}"
-						onclick={() => selectTab(tab.id)}
-					>{tab.label}</button>
-				{/each}
-			</div>
-
-			<!-- Tabbed layout: sidebar (desktop) + content -->
-			<div class="flex flex-1 min-h-0">
-				<!-- Sidebar — hidden on mobile -->
-				<div class="w-56 shrink-0 px-3 pt-4 pb-3 flex flex-col max-md:hidden">
-					<div class="text-[0.6rem] font-bold uppercase tracking-[0.2em] text-content-dim px-3 pb-2">Settings</div>
-					<div class="flex flex-col gap-0.5">
-						{#each tabs as tab (tab.id)}
+							class="bg-transparent border-none text-content-dim text-2xl cursor-pointer leading-none hover:text-content w-7 h-7 flex items-center justify-center"
+							onclick={requestClose}
+							aria-label="Close"
+						>&times;</button>
+					</div>
+					<div class="flex px-3 pb-2 gap-1 overflow-x-auto items-center">
+						{#each userTabs as tab (tab.id)}
 							<button
-								class="flex items-center gap-2.5 w-full px-3 py-2 rounded-lg border-none cursor-pointer transition-all duration-150 text-left {activeTab === tab.id ? 'bg-surface-card-strong' : 'bg-transparent hover:bg-surface-card-hover'}"
+								type="button"
+								class="shrink-0 px-3 py-1.5 rounded-lg border-none cursor-pointer text-[0.75rem] font-medium transition-all duration-150 {activeTab === tab.id ? 'bg-surface-card-strong text-content' : 'bg-transparent text-content-dim'}"
 								onclick={() => selectTab(tab.id)}
-							>
-								<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="w-4 h-4 shrink-0 {activeTab === tab.id ? 'text-content' : 'text-content-dim'}">{@html tab.svg}</svg>
-								<span class="text-[0.78rem] font-medium {activeTab === tab.id ? 'text-content' : 'text-content-dim'}">{tab.label}</span>
-							</button>
+							>{tab.label}</button>
+						{/each}
+						{#if userTabs.length > 0 && adminTabs.length > 0}
+							<span class="w-px h-4 bg-border-card mx-1 shrink-0" aria-hidden="true"></span>
+						{/if}
+						{#each adminTabs as tab (tab.id)}
+							<button
+								type="button"
+								class="shrink-0 px-3 py-1.5 rounded-lg border-none cursor-pointer text-[0.75rem] font-medium transition-all duration-150 {activeTab === tab.id ? 'bg-surface-card-strong text-content' : 'bg-transparent text-content-dim'}"
+								onclick={() => selectTab(tab.id)}
+							>{tab.label}</button>
 						{/each}
 					</div>
-					<div class="mt-auto pt-3">
-						{#if customizationEnabled}
-							{#if resetUndo}
-								<button
-									class="text-[0.7rem] text-content bg-transparent border-none cursor-pointer underline underline-offset-2 font-mono px-3"
-									onclick={undoResetDefaults}
-								>Undo reset</button>
-							{:else}
-								<button
-									class="text-[0.7rem] text-content-dim bg-transparent border-none cursor-pointer hover:text-content transition-colors font-mono px-3"
-									onclick={resetDefaults}
-								>Reset defaults</button>
-							{/if}
-						{/if}
-						{#if version}
-							<div class="version-line mt-1.5">{@render versionLinks()}</div>
-						{/if}
-					</div>
 				</div>
 
-				<!-- Tab content -->
-				<div class="flex flex-1 min-h-0 min-w-0 flex-col max-md:border-l-0 border-l border-border-card {activeTab === 'config' ? 'overflow-hidden p-0' : 'overflow-y-auto px-5 max-md:px-4 pt-3 pb-4'}">
-				<div class="{activeTab === 'config' ? 'flex flex-1 min-h-0 flex-col' : 'mx-auto w-full max-w-4xl'}">
+				<!-- Sticky Top Header Bar -->
+				<header class="shrink-0 flex items-center justify-between gap-4 px-7 py-4 max-md:px-4 max-md:py-3 border-b border-border-card">
+					<div class="min-w-0">
+						<div class="flex items-center gap-2.5 flex-wrap">
+							<h2 class="text-[1.05rem] font-semibold text-content m-0 leading-tight">{activeTabMeta?.label || 'Configure'}</h2>
+							{#if ADMIN_TABS.has(activeTab)}
+								<span class="text-[0.58rem] font-mono uppercase tracking-wider px-2 py-0.5 rounded-full bg-surface-input text-content-dim border border-border-card">Admin</span>
+							{/if}
+							{#if isConfigTab && configState?.hasChanges}
+								<span class="text-[0.58rem] font-mono uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-400/30">Unsaved</span>
+							{/if}
+						</div>
+						{#if activeTabMeta?.subtitle}
+							<p class="text-[0.75rem] text-content-dim m-0 mt-0.5 leading-snug">{activeTabMeta.subtitle}</p>
+						{/if}
+					</div>
+
+					<div class="flex items-center gap-2 shrink-0">
+						{#if activeTab === 'apps' && adminEnabled && !configState?.readOnly}
+							<button
+								type="button"
+								class="px-3.5 py-2 rounded-lg border border-border-pill bg-surface-card-strong text-content text-[0.76rem] font-medium cursor-pointer hover:brightness-110 transition"
+								onclick={() => configManager?.startNew()}
+							>+ Add App / Service</button>
+						{:else if activeTab === 'integrations' && adminEnabled}
+							<button
+								type="button"
+								class="px-3.5 py-2 rounded-lg border border-border-pill bg-surface-card-strong text-content text-[0.76rem] font-medium cursor-pointer hover:brightness-110 transition"
+								onclick={() => serviceWidgetsPanel?.startAdd()}
+							>+ Add Widget</button>
+						{/if}
+
+						{#if isConfigTab && configState?.hasChanges}
+							<button
+								type="button"
+								class="px-3.5 py-2 rounded-lg border border-border-pill bg-surface-input text-content text-[0.76rem] font-medium cursor-pointer hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed transition"
+								disabled={!configState?.canSave}
+								onclick={() => configManager?.saveConfig()}
+							>{configState?.saving ? 'Saving…' : 'Save Changes'}</button>
+						{/if}
+
+						<button
+							type="button"
+							class="max-md:hidden bg-transparent border border-border-card rounded-lg text-content-dim text-xl cursor-pointer leading-none hover:text-content hover:bg-surface-card-hover w-8 h-8 flex items-center justify-center transition"
+							onclick={requestClose}
+							aria-label="Close"
+						>&times;</button>
+					</div>
+				</header>
+
+				<!-- Single-scroll Content Canvas -->
+				<div class="flex-1 min-h-0 overflow-y-auto px-7 py-6 max-md:px-4 max-md:py-4">
+					<div class="mx-auto w-full {activeTab === 'apps' || activeTab === 'yaml' || activeTab === 'caddy' ? 'max-w-[1360px]' : 'max-w-4xl'}">
 
 				{#if activeTab === 'general'}
 				<!-- ═══ GENERAL TAB ═══ -->
-				<header class="tab-head">
-					<div class="tab-title">General</div>
-					<div class="tab-sub">How the dashboard behaves and searches the web.</div>
-				</header>
 
 				<div class="settings">
 					<section class="settings-section">
@@ -667,10 +798,6 @@
 
 				{:else if activeTab === 'appearance'}
 				<!-- ═══ APPEARANCE TAB ═══ -->
-				<header class="tab-head">
-					<div class="tab-title">Appearance</div>
-					<div class="tab-sub">Customize how your dashboard looks.</div>
-				</header>
 
 				<div class="settings">
 					<section class="settings-section">
@@ -984,11 +1111,7 @@
 				</div>
 
 				{:else if activeTab === 'widgets'}
-				<!-- ═══ WIDGETS TAB ═══ -->
-				<header class="tab-head">
-					<div class="tab-title">Widgets</div>
-					<div class="tab-sub">Turn parts of your page on or off. To add or move apps, use Edit on the dashboard.</div>
-				</header>
+				<!-- ═══ PAGE WIDGETS TAB (user chrome only) ═══ -->
 				{@const widgets = [
 					{ id: 'clock', name: 'Clock', desc: 'Time and date, top of page', icon: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2', fixed: true,
 						settings: [{ key: 'timeFormat', label: 'Time format', options: TIME_FORMATS, fallback: DEFAULT_TIME_FORMAT }] },
@@ -1045,126 +1168,76 @@
 							{/if}
 						{/each}
 					</section>
-
-					{#if adminEnabled}
-						<section class="settings-section">
-							<div class="settings-section-head">Dashboard widgets</div>
-							<div class="setting-hint dashboard-widgets-note">
-								Admin-only widgets on the Dashboard tab. Drag to reorder them there, or use the arrows here.
-							</div>
-							{#each visibleDashboardWidgets as widget, index (widget.id)}
-								{@const definition = getDashboardWidget(widget.id)}
-								{#if definition}
-									<div class="setting-row">
-										<div class="setting-copy widget-copy">
-											<span class="widget-icon">
-												<svg viewBox="0 0 24 24" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={definition.icon} /></svg>
-											</span>
-											<div class="min-w-0">
-												<div class="setting-name">{definition.title}</div>
-												<div class="setting-hint">{definition.description}</div>
-											</div>
-										</div>
-										<div class="setting-control">
-											<div class="widget-order-buttons" role="group" aria-label="Order for {definition.title}">
-												<button
-													type="button"
-													class="widget-order-btn"
-													disabled={index === 0}
-													onclick={() => moveDashboardWidget(widget.id, -1)}
-													title="Move {definition.title} up"
-													aria-label="Move {definition.title} up"
-												>↑</button>
-												<button
-													type="button"
-													class="widget-order-btn"
-													disabled={index === visibleDashboardWidgets.length - 1}
-													onclick={() => moveDashboardWidget(widget.id, 1)}
-													title="Move {definition.title} down"
-													aria-label="Move {definition.title} down"
-												>↓</button>
-											</div>
-											<button
-												class="bg-transparent border-none cursor-pointer p-0"
-												role="switch"
-												aria-checked={widget.enabled}
-												aria-label={definition.title}
-												onclick={() => toggleDashboardWidget(widget.id)}
-											>
-												<div class="w-9 h-5 rounded-full transition-colors duration-200 relative shrink-0 {widget.enabled ? 'bg-surface-toggle-on' : 'bg-surface-toggle-off'}">
-													<div class="absolute top-0.5 w-4 h-4 rounded-full bg-surface-toggle-knob shadow transition-transform duration-200 {widget.enabled ? 'translate-x-4' : 'translate-x-0.5'}"></div>
-												</div>
-											</button>
-										</div>
-									</div>
-									{#if widget.enabled}
-										<div class="setting-subblock tight">
-											<div class="widget-option-line">
-												<span class="setting-hint">Width</span>
-												<div class="segmented" role="radiogroup" aria-label="Width for {definition.title}">
-													{#each WIDGET_SPAN_OPTIONS as option (option.value)}
-														<button
-															type="button"
-															role="radio"
-															aria-checked={widget.span === option.value}
-															class="segmented-item"
-															class:is-active={widget.span === option.value}
-															title={option.label}
-															onclick={() => setDashboardWidgetSpan(widget.id, option.value)}
-														>{option.shortLabel}</button>
-													{/each}
-												</div>
-											</div>
-										</div>
-									{/if}
-								{/if}
-							{/each}
-						</section>
-					{/if}
-
 				</div>
 
-				{:else if activeTab === 'integrations'}
-				<!-- ═══ INTEGRATIONS TAB (admins) ═══ -->
+				{:else if activeTab === 'integrations' && adminEnabled}
+				<!-- ═══ DASHBOARD & INTEGRATIONS TAB (admins) ═══ -->
 				<ServiceWidgetsPanel
+					bind:this={serviceWidgetsPanel}
 					{telemetryMode}
 					onTelemetryModeChange={setTelemetryMode}
-					telemetryEnabled={telemetryWidgetEnabled}
-					onTelemetryEnabledChange={(enabled) => setDashboardWidgetEnabled('system-telemetry', enabled)}
-					serviceHealthEnabled={serviceHealthWidgetEnabled}
-					onServiceHealthEnabledChange={(enabled) => setDashboardWidgetEnabled('service-health', enabled)}
+					dashboardWidgets={visibleDashboardWidgets}
+					onDashboardWidgetToggle={setDashboardWidgetEnabled}
+					onDashboardWidgetMove={moveDashboardWidget}
+					onDashboardWidgetSpan={setDashboardWidgetSpan}
 				/>
 
-				{:else if activeTab === 'caddy'}
+				{:else if activeTab === 'caddy' && adminEnabled}
 				<!-- ═══ CADDY TAB (admins) ═══ -->
 				<CaddyPanel />
 
-				{:else if activeTab === 'config'}
-				<!-- ═══ CONFIG TAB (admins) ═══ -->
-				<ConfigManager bind:this={configManager} onstate={handleConfigState} />
+				{:else if isConfigTab && adminEnabled}
+				<!-- ═══ ADMIN CONFIG TABS (Apps & Services / Server & Features / Raw YAML) ═══ -->
+				<ConfigManager bind:this={configManager} section={activeTab} onstate={handleConfigState} />
 
 				{/if}
-				<!-- On phones the sidebar is hidden: Reset defaults and the version sit
-				     under the tab, flush with its content. The Config tab owns its
-				     full height, so nothing is appended under it. -->
-				{#if activeTab !== 'config'}
-					<div class="hidden max-md:flex flex-col items-start gap-1.5 mt-6">
-						{#if customizationEnabled}
-							{#if resetUndo}
-								<button class="text-[0.7rem] text-content bg-transparent border-none cursor-pointer underline underline-offset-2 font-mono p-0" onclick={undoResetDefaults}>Undo reset</button>
-							{:else}
-								<button class="text-[0.7rem] text-content-dim bg-transparent border-none cursor-pointer hover:text-content transition-colors font-mono p-0" onclick={resetDefaults}>Reset defaults</button>
-							{/if}
+
+				<!-- On phones the sidebar is hidden: Reset defaults and the version sit at the bottom. -->
+				<div class="hidden max-md:flex flex-col items-start gap-1.5 mt-8 pt-4 border-t border-border-card">
+					{#if customizationEnabled}
+						{#if resetUndo}
+							<button type="button" class="text-[0.72rem] text-content bg-transparent border-none cursor-pointer underline underline-offset-2 font-mono p-0" onclick={undoResetDefaults}>Undo reset</button>
+						{:else}
+							<button type="button" class="text-[0.72rem] text-content-dim bg-transparent border-none cursor-pointer hover:text-content transition-colors font-mono p-0" onclick={resetDefaults}>Reset defaults</button>
 						{/if}
-						{#if version}
-							<div class="version-line flush">{@render versionLinks()}</div>
-						{/if}
+					{/if}
+					{#if version}
+						<div class="version-line flush">{@render versionLinks()}</div>
+					{/if}
+				</div>
+					</div>
+				</div>
+
+				<!-- Sticky Bottom Save Bar whenever unsaved config.yml edits exist -->
+				{#if isConfigTab && configState?.hasChanges}
+					<div class="shrink-0 flex items-center justify-between gap-3 px-7 py-3 max-md:px-4 border-t border-border-card bg-surface-card-strong">
+						<div class="flex items-center gap-2 min-w-0 text-[0.76rem] text-content-muted">
+							<span class="w-2 h-2 rounded-full bg-amber-400 shrink-0"></span>
+							<span class="truncate">
+								{#if configState?.formDirty && !configState?.dirty}
+									You have unapplied edits in the open app drawer.
+								{:else}
+									You have unsaved changes to <code class="font-mono text-content">config.yml</code>.
+								{/if}
+							</span>
+						</div>
+						<div class="flex items-center gap-2 shrink-0">
+							<button
+								type="button"
+								class="px-3.5 py-1.5 rounded-lg border border-border-card bg-transparent text-content-muted text-[0.76rem] font-medium cursor-pointer hover:text-content hover:bg-surface-card-hover disabled:opacity-40 transition"
+								disabled={configState?.saving}
+								onclick={() => configManager?.discard()}
+							>Discard</button>
+							<button
+								type="button"
+								class="px-4 py-1.5 rounded-lg border border-border-pill bg-surface-input text-content text-[0.76rem] font-semibold cursor-pointer hover:brightness-110 disabled:opacity-40 disabled:cursor-not-allowed transition"
+								disabled={!configState?.canSave}
+								onclick={() => configManager?.saveConfig()}
+							>{configState?.saving ? 'Saving…' : 'Save Changes'}</button>
+						</div>
 					</div>
 				{/if}
-				</div>
 			</div>
-		</div>
-
 		</div>
 	</div>
 {/if}
@@ -1228,25 +1301,11 @@
 		accent-color: var(--accent, #f5b942);
 		cursor: pointer;
 	}
-	.tab-head {
-		margin-bottom: 1.5rem;
-	}
-	.tab-title {
-		color: var(--text);
-		font-size: 0.95rem;
-		font-weight: 600;
-	}
-	.tab-sub {
-		margin-top: 0.2rem;
-		color: var(--text-dim);
-		font-size: 0.72rem;
-		line-height: 1.45;
-	}
 	.settings {
 		display: flex;
 		flex-direction: column;
-		gap: 1.5rem;
-		padding-bottom: 0.5rem;
+		gap: 1.85rem;
+		padding-bottom: 1rem;
 	}
 	.settings-section {
 		display: flex;
@@ -1257,9 +1316,9 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: 0.75rem;
-		margin-bottom: 0.35rem;
+		margin-bottom: 0.45rem;
 		color: var(--text-dim);
-		font-size: 0.62rem;
+		font-size: 0.64rem;
 		font-weight: 700;
 		letter-spacing: 0.18em;
 		text-transform: uppercase;
@@ -1268,8 +1327,8 @@
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) minmax(0, auto);
 		align-items: center;
-		gap: 0.6rem 1.5rem;
-		padding: 0.9rem 0;
+		gap: 0.75rem 1.75rem;
+		padding: 1rem 0;
 		border-top: 1px solid var(--glass-border);
 	}
 	.setting-row:first-of-type {
@@ -1370,63 +1429,6 @@
 	}
 	.category-layout-note {
 		margin-top: 0.55rem;
-	}
-	.setting-subblock.tight .segmented {
-		display: flex;
-		width: 100%;
-	}
-	.setting-subblock.tight .segmented-item {
-		flex: 1 1 0;
-		font-size: 0.7rem;
-		padding-inline: 0.45rem;
-	}
-	.dashboard-widgets-note {
-		margin-bottom: 0.45rem;
-	}
-	.widget-option-line {
-		display: flex;
-		align-items: center;
-		gap: 0.75rem;
-	}
-	.widget-option-line > .setting-hint {
-		flex: 0 0 auto;
-		margin: 0;
-		font-size: 0.62rem;
-		letter-spacing: 0.08em;
-		text-transform: uppercase;
-	}
-	.widget-option-line > .segmented {
-		flex: 1 1 auto;
-	}
-	.widget-order-buttons {
-		display: flex;
-		gap: 0.2rem;
-	}
-	.widget-order-btn {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		width: 1.45rem;
-		height: 1.45rem;
-		padding: 0;
-		border: 1px solid var(--glass-border);
-		border-radius: 0.4rem;
-		background: transparent;
-		color: var(--text-dim);
-		font: inherit;
-		font-size: 0.65rem;
-		line-height: 1;
-		cursor: pointer;
-		transition: color 140ms ease, border-color 140ms ease, background 140ms ease;
-	}
-	.widget-order-btn:hover:not(:disabled) {
-		border-color: var(--text-dim);
-		background: var(--input-bg);
-		color: var(--text);
-	}
-	.widget-order-btn:disabled {
-		opacity: 0.35;
-		cursor: default;
 	}
 	.widget-icon {
 		display: inline-flex;

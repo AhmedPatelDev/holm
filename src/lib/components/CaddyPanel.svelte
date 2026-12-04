@@ -304,19 +304,15 @@
 	}
 </script>
 
-<div class="caddy-panel px-6 py-5 max-md:px-4" data-unsaved={isDirty ? '' : undefined}>
-	<header class="mb-5">
-		<div class="flex items-center gap-2 flex-wrap">
-			<h3 class="text-[0.95rem] font-semibold text-content m-0">Caddy reverse proxy</h3>
-			<span class="text-[0.6rem] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-surface-input text-content-dim border border-border-card">Admin</span>
-			{#if isDirty}
-				<span class="text-[0.6rem] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">Unsaved</span>
-			{/if}
-		</div>
-		<p class="text-[0.72rem] text-content-dim mt-1 max-w-2xl leading-relaxed">
+<div class="caddy-panel" data-unsaved={isDirty ? '' : undefined}>
+	<div class="mb-5 flex items-start justify-between gap-3 flex-wrap">
+		<p class="text-[0.75rem] text-content-dim m-0 max-w-3xl leading-relaxed">
 			Manage your single <span class="font-mono">Caddyfile</span> directly on disk. Everything above the managed section marker is edited here; enabled per-app Caddy blocks stored in <span class="font-mono">holm.db</span> are regenerated below it on every validate (<span class="font-mono">POST /adapt</span>) and live reload (<span class="font-mono">POST /load</span>).
 		</p>
-	</header>
+		{#if isDirty}
+			<span class="text-[0.6rem] font-mono uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">Unsaved</span>
+		{/if}
+	</div>
 
 	{#if loading}
 		<div class="text-[0.75rem] text-content-dim font-mono py-4">Loading Caddy settings…</div>
@@ -340,7 +336,7 @@
 				<div class="min-w-0">
 					<div class="text-[0.8rem] font-semibold text-content" id="caddy-connection-title">Connection &amp; Caddyfile path</div>
 					<p class="text-[0.68rem] text-content-dim mt-0.5 leading-relaxed">
-						Enable Caddy integration to expose per-app Reverse Proxy config blocks inside <span class="font-mono">Configure → Config</span>. Toggling off removes the managed section and reloads Caddy.
+						Enable Caddy integration to expose per-app Reverse Proxy config blocks inside <span class="font-mono">Configure → Apps &amp; Services</span>. Toggling off removes the managed section and reloads Caddy.
 					</p>
 				</div>
 				<button
@@ -534,8 +530,8 @@
 	.caddy-editor-frame {
 		display: flex;
 		width: 100%;
-		min-height: 16rem;
-		max-height: 24rem;
+		min-height: 20rem;
+		max-height: 36rem;
 		border: 1px solid var(--card-border, var(--glass-border));
 		border-radius: 0.7rem;
 		background: color-mix(in srgb, var(--input-bg) 80%, transparent);

@@ -35,7 +35,7 @@
 		</div>
 	{:else}
 		<p class="service-widget-empty">
-			{loaded ? 'No metrics reported. Check the widget in Configure → Integrations.' : 'Loading metrics…'}
+			{loaded ? 'No metrics reported. Check the widget in Configure → Dashboard & Integrations.' : 'Loading metrics…'}
 		</p>
 	{/if}
 </div>

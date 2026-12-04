@@ -1193,13 +1193,13 @@
 			/>
 		{:else}
 			<div class="empty-state">
-				<p>No dashboard widgets are turned on. Enable one in Configure → Widgets, or add a service widget in Configure → Integrations.</p>
+				<p>No dashboard widgets are turned on. Enable built-in widgets or add a service widget in Configure → Dashboard &amp; Integrations.</p>
 			</div>
 		{/if}
 	</div>
 	{#if dashboardEdit}
 		<div class="edit-hint" role="status">
-			Drag widgets to reorder · choose a width · Configure → Widgets and Integrations manage widgets · Done or Esc finishes
+			Drag widgets to reorder · choose a width · Configure → Dashboard &amp; Integrations manages widgets · Done or Esc finishes
 		</div>
 	{/if}
 {/if}

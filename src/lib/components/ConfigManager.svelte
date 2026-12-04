@@ -6,7 +6,7 @@
 	import TagInput from '$lib/components/TagInput.svelte';
 	import AppCaddyEditor from '$lib/components/AppCaddyEditor.svelte';
 	import { resolveIcon } from '$lib/apps.js';
-	import { healthCheckError } from '$lib/healthCheck.js';
+	import { healthCheckError, parseHealthCheck } from '$lib/healthCheck.js';
 	import { CONFIG_CARD_SIZE_CHOICES, configCardSize } from '$lib/cardSizes.js';
 	import { normalizeAccentColor } from '$lib/cardPresentation.js';
 	import {
@@ -34,9 +34,9 @@
 		{ id: 'service', label: 'Services' }
 	];
 
-	// The Configure header shows the Save Config button while the draft is
-	// dirty, so the tab reports its state up through this callback.
-	let { onstate = null } = $props();
+	// Renders one of the three dedicated admin config tabs ('apps' | 'server' | 'yaml')
+	// while keeping a single shared config.yml draft alive across tab switches.
+	let { section = 'apps', onstate = null } = $props();
 
 	let loading = $state(true);
 	let loadError = $state('');
@@ -44,7 +44,6 @@
 	let raw = $state('');
 	let savedRaw = $state('');
 	let config = $state(null);
-	let mode = $state('visual');
 	let rawErrors = $state([]);
 	let toast = $state(null);
 	let toastTimer = null;
@@ -61,6 +60,10 @@
 	let caddyEnabled = $state(false);
 	let caddyAllRoutes = $state([]);
 
+	// Local Docker containers for `docker://` health-check autocomplete.
+	let dockerContainers = $state([]);
+	let dockerAvailable = $state(false);
+
 	const dirty = $derived(raw !== savedRaw);
 	const appFieldsDirty = $derived.by(() => {
 		if (!editor) return false;
@@ -70,19 +73,17 @@
 		if (!editor || !caddyEnabled) return false;
 		return JSON.stringify(editor.caddyRoute) !== JSON.stringify(editor.initialCaddyRoute);
 	});
-	// Merely selecting a row must not count as an unsaved change: only the
-	// buffer diverging from the values it opened with does.
 	const formDirty = $derived(appFieldsDirty || caddyRouteDirty);
 	const hasChanges = $derived(dirty || formDirty);
 	const readOnly = $derived(status ? status.writable === false : false);
 	const apps = $derived(flattenApps(config?.apps || []));
 	const legacy = $derived(isLegacyApps(config?.apps));
-	const caddyEnabledAppIds = $derived(
-		new Set(
-			caddyAllRoutes
-				.filter((route) => route.caddy_enabled && route.caddy_config?.trim())
-				.map((route) => route.appId)
-		)
+
+	const portalCount = $derived(apps.filter((app) => app?.service !== true).length);
+	const serviceCount = $derived(apps.filter((app) => app?.service === true).length);
+
+	const caddyRoutesByAppId = $derived(
+		new Map(caddyAllRoutes.map((route) => [route.appId, route]))
 	);
 
 	const filteredApps = $derived.by(() => {
@@ -97,6 +98,7 @@
 					app?.name,
 					app?.id,
 					app?.url,
+					app?.health_check,
 					...(Array.isArray(app?.tags) ? app.tags : []),
 					...(Array.isArray(app?.groups) ? app.groups : [])
 				];
@@ -130,15 +132,24 @@
 		return [...set].sort((a, b) => a.localeCompare(b));
 	});
 
+	const matchingDockerContainers = $derived.by(() => {
+		if (!dockerContainers.length || !editor) return [];
+		const value = (editor.form.health_check || '').trim().toLowerCase();
+		const query = value.startsWith('docker://') ? value.slice('docker://'.length) : '';
+		return dockerContainers
+			.filter((c) => !query || c.name.toLowerCase().includes(query))
+			.slice(0, 8);
+	});
+
 	const lineCount = $derived(Math.max(1, raw.split('\n').length));
 	const lineNumbers = $derived(Array.from({ length: lineCount }, (_, index) => index + 1));
 	const errorLines = $derived(new Set(rawErrors.filter((err) => err?.line).map((err) => err.line)));
 
 	const visualErrors = $derived.by(() => {
-		if (!config || mode !== 'visual') return [];
+		if (!config || section === 'yaml') return [];
 		return parseConfigText(configToYaml(config)).errors;
 	});
-	const errors = $derived(mode === 'raw' ? rawErrors : visualErrors);
+	const errors = $derived(section === 'yaml' ? rawErrors : visualErrors);
 	const canSave = $derived(!!config && hasChanges && !errors.length && !readOnly && !saving && !loading);
 	const previewIcon = $derived(
 		editor
@@ -149,12 +160,40 @@
 	onMount(() => {
 		load();
 		loadCaddy();
+		loadDockerContainers();
 		if (!browser) return;
 		const onCaddyChanged = () => loadCaddy();
 		window.addEventListener('holm:caddy-changed', onCaddyChanged);
 		return () => window.removeEventListener('holm:caddy-changed', onCaddyChanged);
 	});
 	onDestroy(() => clearTimeout(toastTimer));
+
+	$effect(() => {
+		if (!onstate) return;
+		onstate({
+			hasChanges,
+			dirty,
+			formDirty,
+			drawerOpen: !!editor,
+			canSave,
+			saving,
+			readOnly,
+			section,
+			appsCount: apps.length,
+			save: saveConfig,
+			discard,
+			startNew,
+			closeDrawer
+		});
+	});
+
+	// When leaving Apps & Services while a clean drawer is open, close it cleanly.
+	$effect(() => {
+		if (section !== 'apps' && editor && !formDirty) {
+			editor = null;
+			formError = '';
+		}
+	});
 
 	function caddyRouteForApp(appId) {
 		const found = appId ? caddyAllRoutes.find((route) => route.appId === appId) : null;
@@ -178,21 +217,24 @@
 				editor.initialCaddyRoute = snapshot(fresh);
 			}
 		} catch {
-			/* Caddy state is optional here */
+			/* Caddy state is optional */
 		}
 	}
 
-	$effect(() => {
-		if (!onstate) return;
-		onstate({
-			hasChanges,
-			canSave,
-			saving,
-			readOnly,
-			mode,
-			save: saveConfig
-		});
-	});
+	async function loadDockerContainers() {
+		try {
+			const response = await fetch('/api/admin/docker-containers', {
+				headers: { accept: 'application/json' }
+			});
+			if (!response.ok) return;
+			const data = await response.json().catch(() => ({}));
+			dockerAvailable = data.available === true;
+			dockerContainers = Array.isArray(data.containers) ? data.containers : [];
+		} catch {
+			dockerAvailable = false;
+			dockerContainers = [];
+		}
+	}
 
 	async function load() {
 		loading = true;
@@ -206,7 +248,6 @@
 			savedRaw = raw;
 			config = data.config || null;
 			rawErrors = Array.isArray(data.errors) ? data.errors : [];
-			if (!config) mode = 'raw';
 		} catch (err) {
 			loadError = err?.message || 'Could not load config.yml.';
 		} finally {
@@ -231,21 +272,6 @@
 		const result = parseConfigText(raw);
 		rawErrors = result.errors;
 		if (result.config) config = result.config;
-	}
-
-	function switchMode(next) {
-		if (next === mode) return;
-		if (next === 'visual') {
-			const result = parseConfigText(raw);
-			if (!result.ok) {
-				rawErrors = result.errors;
-				showToast('error', 'Fix the YAML errors before opening the visual editor.');
-				return;
-			}
-			config = result.config;
-			rawErrors = [];
-		}
-		mode = next;
 	}
 
 	function ensureFlatApps() {
@@ -282,8 +308,6 @@
 		};
 	}
 
-	// Opens the inspector on an existing row without asking: callers have
-	// already decided that leaving the current buffer is safe.
 	function openEditor(index) {
 		ensureFlatApps();
 		const app = config?.apps?.[index];
@@ -319,7 +343,15 @@
 		openEditor(index);
 	}
 
-	function startNew() {
+	export function closeDrawer() {
+		if (!editor) return true;
+		if (!confirmLeaveEditor()) return false;
+		editor = null;
+		formError = '';
+		return true;
+	}
+
+	export function startNew() {
 		if (!confirmLeaveEditor()) return;
 		ensureFlatApps();
 		const form = {
@@ -328,7 +360,7 @@
 			url: '',
 			icon: '',
 			description: '',
-			service: false,
+			service: filter === 'service',
 			self_hosted: false,
 			default_visible: true,
 			groups: [],
@@ -355,13 +387,6 @@
 			caddyWarnings: [],
 			optionalOpen: false
 		};
-	}
-
-	function showDefaults() {
-		if (!editor) return;
-		if (!confirmLeaveEditor()) return;
-		editor = null;
-		formError = '';
 	}
 
 	function discardEditor() {
@@ -439,9 +464,7 @@
 			return false;
 		}
 
-		// When Caddy integration is active, extract Base directly from the single
-		// Caddyfile on disk, recompile strictly from existing enabled app blocks in
-		// holm.db, validate via /adapt, write, and live-reload via /load.
+		// Sync Caddy route (Compile → /adapt → Write single Caddyfile → /load).
 		let caddyReloaded = false;
 		let caddyWarnings = [];
 		const currentRoute = editor.caddyRoute || { caddy_enabled: false, caddy_config: '' };
@@ -450,7 +473,8 @@
 		);
 		const shouldSyncCaddy =
 			caddyEnabled &&
-			(routeChanged || (idRenamed && (hadRoute || currentRoute.caddy_enabled || currentRoute.caddy_config?.trim())));
+			(routeChanged ||
+				(idRenamed && (hadRoute || currentRoute.caddy_enabled || currentRoute.caddy_config?.trim())));
 
 		if (shouldSyncCaddy) {
 			editor.caddyErrors = [];
@@ -547,24 +571,22 @@
 
 			const target = wasNew ? config.apps.length - 1 : editor.index;
 			syncRaw();
-			// Keep the item selected so the inspector stays put; re-read it so the
-			// buffer's baseline matches what was actually written to the draft.
 			openEditor(target);
 			if (editor) editor.caddyWarnings = caddyWarnings;
 			showToast(
 				'ok',
 				wasNew
 					? caddyReloaded
-						? 'App added to draft and Caddy reloaded. Save Config to write config.yml.'
-						: 'App added to the draft. Save Config to write config.yml.'
+						? 'Added to draft and reloaded Caddy. Click Save Changes to write config.yml.'
+						: 'Added to draft. Click Save Changes to write config.yml.'
 					: caddyReloaded
-						? 'Entry updated in draft and Caddy reloaded. Save Config to write config.yml.'
-						: 'Entry updated in the draft. Save Config to write config.yml.'
+						? 'Updated draft and reloaded Caddy. Click Save Changes to write config.yml.'
+						: 'Updated draft. Click Save Changes to write config.yml.'
 			);
 		} else if (shouldSyncCaddy) {
 			openEditor(editor.index);
 			if (editor) editor.caddyWarnings = caddyWarnings;
-			showToast('ok', caddyReloaded ? 'Caddy routes validated and reloaded.' : 'Caddy routes saved.');
+			showToast('ok', caddyReloaded ? 'Caddy route validated and reloaded.' : 'Caddy route saved.');
 		}
 
 		return true;
@@ -592,7 +614,7 @@
 			else if (editor.index !== null && editor.index > index) editor.index -= 1;
 		}
 		syncRaw();
-		showToast('ok', `Removed ${app.name || app.id} from the draft. Save Config to write config.yml.`);
+		showToast('ok', `Removed ${app.name || app.id} from the draft. Click Save Changes to write config.yml.`);
 	}
 
 	function moveApp(index, delta) {
@@ -634,19 +656,39 @@
 		syncRaw();
 	}
 
+	function healthBadge(app) {
+		const parsed = parseHealthCheck(app?.health_check);
+		if (!parsed) return null;
+		if (parsed.kind === 'docker') return { kind: 'docker', label: `docker://${parsed.name}` };
+		if (parsed.kind === 'http') return { kind: 'http', label: 'HTTP' };
+		if (parsed.kind === 'tcp') return { kind: 'tcp', label: `TCP :${parsed.port}` };
+		return { kind: 'icmp', label: 'ICMP' };
+	}
+
+	function caddyBadge(app) {
+		if (!app?.id) return { state: 'off', label: 'Off' };
+		const route = caddyRoutesByAppId.get(app.id);
+		if (route?.caddy_enabled && route?.caddy_config?.trim()) return { state: 'active', label: 'Active' };
+		if (route?.caddy_config?.trim()) return { state: 'disabled', label: 'Disabled' };
+		return { state: 'off', label: 'Off' };
+	}
+
+	function hostOf(rawUrl) {
+		try {
+			return new URL(rawUrl).host;
+		} catch {
+			return rawUrl || '';
+		}
+	}
+
 	function backupLabel(backup) {
-		if (!backup?.exists) return 'A backup is written beside holm.db before each save.';
+		if (!backup?.exists) return 'No backup written yet (created beside holm.db before each save).';
 		const when = backup.modified ? new Date(backup.modified).toLocaleString() : '';
-		return `Backup: ${backup.path}${when ? ` (${when})` : ''}`;
+		return `${backup.path}${when ? ` · ${when}` : ''}`;
 	}
 
 	async function focusError(err) {
-		if (!err?.line) return;
-		if (mode !== 'raw') {
-			mode = 'raw';
-			await tick();
-		}
-		if (!textareaEl) return;
+		if (!err?.line || !textareaEl) return;
 		const lines = raw.split('\n');
 		const index = Math.max(0, Math.min(lines.length - 1, err.line - 1));
 		let offset = 0;
@@ -656,7 +698,7 @@
 		const end = offset + (lines[index]?.length || 0);
 		textareaEl.focus();
 		textareaEl.setSelectionRange(start, Math.max(start, end));
-		const lineHeight = parseFloat(getComputedStyle(textareaEl).lineHeight) || 18;
+		const lineHeight = parseFloat(getComputedStyle(textareaEl).lineHeight) || 19;
 		textareaEl.scrollTop = Math.max(0, (index - 2) * lineHeight);
 		syncScroll();
 	}
@@ -678,7 +720,7 @@
 		});
 	}
 
-	function discard() {
+	export function discard() {
 		if (!hasChanges) return;
 		if (!confirm('Discard unsaved changes to config.yml?')) return;
 		raw = savedRaw;
@@ -690,23 +732,19 @@
 		showToast('ok', 'Unsaved changes discarded.');
 	}
 
-	// Called from the Configure header through bind:this. Any half-applied
-	// inspector buffer is committed first so the header button never saves a
-	// stale draft.
 	export async function saveConfig() {
 		if (!config || saving) return;
 		if (editor && formDirty && !(await saveEditor())) return;
 		if (!dirty) return;
 
-		const text = mode === 'visual' ? configToYaml(config) : raw;
-		if (mode === 'visual') raw = text;
+		const text = section === 'yaml' ? raw : configToYaml(config);
+		if (section !== 'yaml') raw = text;
 
 		const check = parseConfigText(text);
 		if (!check.ok) {
 			raw = text;
 			rawErrors = check.errors;
-			if (mode === 'visual') mode = 'raw';
-			showToast('error', 'Fix the config errors before saving.', true);
+			showToast('error', 'Fix the YAML errors before saving.', true);
 			return;
 		}
 
@@ -719,10 +757,7 @@
 			});
 			const data = await response.json().catch(() => ({}));
 			if (!response.ok) {
-				if (Array.isArray(data.errors)) {
-					rawErrors = data.errors;
-					if (mode === 'visual') mode = 'raw';
-				}
+				if (Array.isArray(data.errors)) rawErrors = data.errors;
 				if (data.readOnly) status = { ...status, writable: false };
 				showToast('error', data.error || `Could not save config.yml (HTTP ${response.status}).`, true);
 				return;
@@ -738,8 +773,12 @@
 				writable: data.writable !== false,
 				backup: data.backup || status?.backup
 			};
-			if (editor) openEditor(editor.index);
-			showToast('ok', 'Saved. Reloading so the dashboard picks up the new config…');
+			if (editor && editor.index !== null) openEditor(editor.index);
+			showToast(
+				data.caddyWarning ? 'error' : 'ok',
+				data.caddyWarning || 'Saved config.yml. Reloading so the dashboard picks up the new config…',
+				Boolean(data.caddyWarning)
+			);
 			try {
 				await invalidateAll();
 			} catch {
@@ -759,581 +798,323 @@
 {#snippet toggleSwitch(on, onToggle, label)}
 	<button
 		type="button"
-		class="switch"
+		class="cfg-switch"
 		role="switch"
 		aria-checked={on}
 		aria-label={label}
 		onclick={onToggle}
 	>
-		<span class="switch-track" class:on>
-			<span class="switch-knob"></span>
+		<span class="cfg-switch-track" class:is-on={on}>
+			<span class="cfg-switch-knob"></span>
 		</span>
 	</button>
 {/snippet}
 
 {#if loading}
-	<div class="config-loading">Loading config.yml…</div>
+	<div class="py-10 text-center font-mono text-[0.76rem] text-content-dim">Loading config.yml…</div>
 {:else if loadError}
-	<div class="notice danger">
-		<strong>Could not load config.yml.</strong>
-		<span>{loadError}</span>
-		<button class="btn small" onclick={load}>Retry</button>
+	<div class="rounded-xl border border-red-500/35 bg-red-500/8 px-4 py-3 text-[0.76rem] text-red-300" role="alert">
+		{loadError}
 	</div>
-{:else if status}
-	<div class="config-tab" data-unsaved={hasChanges ? 'true' : undefined}>
-		{#if toast}
-			<div class="config-toast {toast.kind}" role="status">
-				<span>{toast.text}</span>
-				<button class="toast-close" onclick={() => (toast = null)} aria-label="Dismiss">&times;</button>
+{:else}
+	<div class="flex flex-col gap-5" data-unsaved={hasChanges ? '' : undefined}>
+		{#if readOnly}
+			<div class="rounded-xl border border-amber-500/35 bg-amber-500/8 px-4 py-3 text-[0.74rem] text-amber-200 leading-relaxed" role="status">
+				<strong class="font-semibold">Read-only mount:</strong> <span class="font-mono">{status?.path || 'config.yml'}</span> cannot be written. Change its Docker volume from <span class="font-mono">:ro</span> to <span class="font-mono">:rw</span> and restart Holm to save config changes.
 			</div>
 		{/if}
 
-		<div class="config-head">
-			<div class="config-intro">
-				<div class="config-title">Config</div>
-				<p class="config-sub">
-					Edit the live <code>config.yml</code>. Every save is validated, backed up beside <code>holm.db</code> and reloaded without restarting Holm.
-				</p>
-			</div>
-			<div class="segmented" role="tablist" aria-label="Editor mode">
-				<button
-					type="button"
-					role="tab"
-					aria-selected={mode === 'visual'}
-					class="segmented-item"
-					class:is-active={mode === 'visual'}
-					onclick={() => switchMode('visual')}
-				>Visual Editor</button>
-				<button
-					type="button"
-					role="tab"
-					aria-selected={mode === 'raw'}
-					class="segmented-item"
-					class:is-active={mode === 'raw'}
-					onclick={() => switchMode('raw')}
-				>Raw YAML</button>
-			</div>
-		</div>
-
-		<div class="status-strip">
-			<span class="path" title={status.path}>{status.path}</span>
-			<span class="pill {readOnly ? 'danger' : 'ok'}">{readOnly ? 'Read-only' : 'Writable'}</span>
-			{#if hasChanges}<span class="pill warn">Unsaved changes</span>{/if}
-			<span class="muted">{backupLabel(status.backup)}</span>
-		</div>
-
-		{#if readOnly}
-			<div class="notice danger">
-				<strong>config.yml is read-only.</strong>
-				The editor can read <code>{status.path}</code> but cannot save. In Docker, change the volume from <code>:ro</code> to <code>:rw</code> and restart the container.
-			</div>
+		{#if toast}
+			<div
+				class={`rounded-xl border px-4 py-3 text-[0.74rem] leading-relaxed ${toast.kind === 'error' ? 'border-red-500/35 bg-red-500/8 text-red-300' : 'border-emerald-500/35 bg-emerald-500/8 text-emerald-300'}`}
+				role="status"
+			>{toast.text}</div>
 		{/if}
 
 		{#if errors.length}
-			<div class="error-panel" role="alert">
-				<div class="error-title">
-					{errors.length} config problem{errors.length === 1 ? '' : 's'}
+			<div class="rounded-xl border border-red-500/35 bg-red-500/8 p-3.5" role="alert">
+				<div class="text-[0.68rem] font-semibold uppercase tracking-wider text-red-400 mb-1.5">
+					{errors.length === 1 ? '1 config error' : `${errors.length} config errors`}
 				</div>
-				<ul>
-					{#each errors as err, index (index)}
-						<li>
-							{#if err.line}
-								<button type="button" class="error-link" onclick={() => focusError(err)}>
-									Line {err.line}{err.column ? `:${err.column}` : ''}: {err.message}
-								</button>
-							{:else}
-								<span>{err.message}</span>
-							{/if}
-						</li>
+				<div class="flex flex-col gap-1">
+					{#each errors as err, idx (idx)}
+						{#if err.line && section === 'yaml'}
+							<button
+								type="button"
+								class="text-left font-mono text-[0.72rem] text-red-300 bg-transparent border-none p-0 cursor-pointer hover:underline"
+								onclick={() => focusError(err)}
+							>
+								<span class="font-semibold text-red-400">Line {err.line}:</span> {err.message}
+							</button>
+						{:else}
+							<div class="font-mono text-[0.72rem] text-red-300">
+								{#if err.line}<span class="font-semibold text-red-400">Line {err.line}:</span> {/if}{err.message}
+							</div>
+						{/if}
 					{/each}
-				</ul>
+				</div>
 			</div>
 		{/if}
 
-		{#if mode === 'visual'}
-			{#if legacy}
-				<div class="notice">
-					This file uses the legacy <code>category/items</code> app shape. The list below is flattened; saving from the visual editor writes the flat list.
+		{#if section === 'apps'}
+			<!-- ═══ APPS & SERVICES INVENTORY TABLE ═══ -->
+			{#if !config}
+				<div class="rounded-xl border border-red-500/35 bg-red-500/8 px-4 py-3.5 text-[0.76rem] text-red-300">
+					<code>config.yml</code> has YAML syntax errors. Open the <strong>Raw YAML</strong> tab to repair it before managing apps.
 				</div>
-			{/if}
+			{:else}
+				{#if legacy}
+					<div class="rounded-xl border border-border-card bg-surface-input/40 px-4 py-3 text-[0.72rem] text-content-dim leading-relaxed">
+						This file uses the older category-grouped <code>apps:</code> layout. Saving any edit flattens it into a single ordered list while keeping each app's category as its first tag.
+					</div>
+				{/if}
 
-			<div class="split">
-				<!-- Master: the entries, compact enough to scan. -->
-				<aside class="master-pane" aria-label="Apps and services">
-					<div class="master-tools">
+				<!-- Search & Filter Toolbar -->
+				<div class="flex items-center justify-between gap-3 flex-wrap">
+					<div class="flex items-center gap-3 flex-wrap flex-1 min-w-[16rem]">
 						<input
-							class="field"
 							type="search"
-							placeholder="Search apps, ids, groups or tags…"
+							class="flex-1 min-w-[14rem] max-w-md rounded-xl border border-border-card bg-surface-input text-content text-[0.78rem] px-3.5 py-2.5 outline-none focus:border-[var(--accent)] transition"
 							bind:value={search}
-							aria-label="Search apps"
+							placeholder="Search by name, ID, URL, tag, group, or health check…"
+							aria-label="Search apps and services"
 						/>
-						<button class="btn primary" type="button" onclick={startNew}>+ Add</button>
-					</div>
-
-					<div class="filter-row" role="tablist" aria-label="Filter entries">
-						{#each FILTERS as item (item.id)}
-							<button
-								type="button"
-								role="tab"
-								aria-selected={filter === item.id}
-								class="filter-pill"
-								class:is-active={filter === item.id}
-								onclick={() => (filter = item.id)}
-							>{item.label}</button>
-						{/each}
-						<span class="count">{filteredApps.length}</span>
-					</div>
-
-					<div class="master-list">
-						{#each filteredApps as row (row.key)}
-							<button
-								type="button"
-								class="app-row"
-								class:is-active={editor?.index === row.index}
-								onclick={() => selectApp(row.index)}
-							>
-								<span class="app-icon">
-									<AppIcon
-										icon={resolveIcon(row.app.icon)}
-										name={row.app.name}
-										size="w-5 h-5"
-										wrapSize="w-8 h-8"
-										wrap
-									/>
-								</span>
-								<span class="app-main">
-									<span class="app-name">{row.app.name || row.app.id || 'Untitled'}</span>
-									<span class="app-meta">
-										{#if row.app.tags?.[0]}
-											<span class="chip">{row.app.tags[0]}</span>
-										{:else}
-											<span class="chip muted">No category</span>
-										{/if}
-									</span>
-								</span>
-								{#if caddyEnabled && row.app.id && caddyEnabledAppIds.has(row.app.id)}
-									<span class="pill">Caddy</span>
-								{/if}
-								{#if row.app.service}
-									<span class="pill service">Service</span>
-								{/if}
-							</button>
-						{/each}
-
-						{#if !filteredApps.length}
-							<div class="empty">
-								{apps.length ? 'No entries match that search or filter.' : 'No apps yet. Add your first one above.'}
-							</div>
-						{/if}
-
-						<button
-							type="button"
-							class="defaults-row"
-							class:is-active={!editor}
-							onclick={showDefaults}
-						>
-							<span class="settings-glyph" aria-hidden="true">
-								<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
-									<path d="M4 7h16M4 12h16M4 17h16" />
-									<circle cx="9" cy="7" r="1.6" fill="currentColor" stroke="none" />
-									<circle cx="15" cy="12" r="1.6" fill="currentColor" stroke="none" />
-									<circle cx="11" cy="17" r="1.6" fill="currentColor" stroke="none" />
-								</svg>
-							</span>
-							<span class="app-main">
-								<span class="app-name">Server defaults</span>
-								<span class="app-meta"><span class="chip">Search &amp; features</span></span>
-							</span>
-						</button>
-					</div>
-				</aside>
-
-				<!-- Detail: editor or server defaults, never both. -->
-				<section class="inspector-pane" aria-label="Entry editor">
-					{#if editor}
-						<div class="inspector-head">
-							<div class="inspector-titles">
-								<span class="inspector-kicker">{editor.index === null ? 'New entry' : 'Editing'}</span>
-								<span class="inspector-title">{editor.form.name || editor.form.id || 'Untitled'}</span>
-							</div>
-							<div class="inspector-tools">
+						<div class="segmented" role="tablist" aria-label="Filter entries">
+							{#each FILTERS as item (item.id)}
+								{@const count = item.id === 'all' ? apps.length : item.id === 'portal' ? portalCount : serviceCount}
 								<button
 									type="button"
-									class="icon-btn"
-									onclick={() => editor?.index !== null && moveApp(editor.index, -1)}
-									disabled={editor.index === null || editor.index === 0}
-									title="Move up"
-									aria-label="Move entry up"
-								>&uarr;</button>
-								<button
-									type="button"
-									class="icon-btn"
-									onclick={() => editor?.index !== null && moveApp(editor.index, 1)}
-									disabled={editor.index === null || editor.index >= apps.length - 1}
-									title="Move down"
-									aria-label="Move entry down"
-								>&darr;</button>
-							</div>
+									role="tab"
+									aria-selected={filter === item.id}
+									class="segmented-item"
+									class:is-active={filter === item.id}
+									onclick={() => (filter = item.id)}
+								>{item.label} <span class="opacity-65 ml-0.5">{count}</span></button>
+							{/each}
 						</div>
+					</div>
+				</div>
 
-						<div class="inspector-body">
-							{#if formError}<div class="notice danger">{formError}</div>{/if}
-
-							<div class="group">
-								<div class="group-head">Core details</div>
-								<div class="form-grid">
-									<label class="field-label span-2">
-										<span>Name</span>
-										<input
-											class="field"
-											type="text"
-											value={editor.form.name}
-											oninput={(event) => onNameInput(event.currentTarget.value)}
-											placeholder="Jellyfin"
-										/>
-									</label>
-									<label class="field-label span-2">
-										<span>ID</span>
-										<input
-											class="field mono"
-											type="text"
-											value={editor.form.id}
-											oninput={(event) => onIdInput(event.currentTarget.value)}
-											placeholder="jellyfin"
-										/>
-										<span class="hint">Stable key used by user preferences. Auto-created from the name.</span>
-									</label>
-									<label class="field-label span-2">
-										<span>URL</span>
-										<input
-											class="field"
-											type="text"
-											inputmode="url"
-											bind:value={editor.form.url}
-											placeholder="https://jellyfin.example.com"
-										/>
-									</label>
-									<label class="field-label span-2">
-										<span>Description</span>
-										<textarea
-											class="field"
-											rows="2"
-											bind:value={editor.form.description}
-											placeholder="What this app is for. Shown under the card title on Portal and Services."
-										></textarea>
-									</label>
-									<div class="field-block span-2">
-										<span class="field-title">Icon URL</span>
-										<div class="icon-row">
-											<input
-												class="field mono"
-												type="text"
-												bind:value={editor.form.icon}
-												placeholder="di:jellyfin, si:jellyfin, or https://…"
-											/>
-											<span class="icon-preview" title="Icon preview">
+				<!-- Full-Width Scannable Inventory Table -->
+				<div class="rounded-xl border border-border-card bg-surface-input/25 overflow-hidden">
+					<div class="overflow-x-auto">
+						<table class="apps-table">
+							<thead>
+								<tr>
+									<th>App / Service</th>
+									<th>Category &amp; Groups</th>
+									<th>Health Check</th>
+									{#if caddyEnabled}
+										<th>Caddy Route</th>
+									{/if}
+									<th class="text-right">Actions</th>
+								</tr>
+							</thead>
+							<tbody>
+								{#each filteredApps as row (row.key)}
+									{@const hc = healthBadge(row.app)}
+									{@const caddy = caddyBadge(row.app)}
+									<tr
+										class="apps-row"
+										class:is-selected={editor?.index === row.index}
+										onclick={() => selectApp(row.index)}
+									>
+										<td>
+											<div class="flex items-center gap-3 min-w-[13rem]">
 												<AppIcon
-													icon={previewIcon}
-													name={editor.form.name || editor.form.id}
-													size="w-6 h-6"
+													icon={resolveIcon(row.app.icon)}
+													name={row.app.name}
+													size="w-5 h-5"
 													wrapSize="w-9 h-9"
 													wrap
 												/>
-											</span>
-										</div>
-										{#if editor.iconIsObject}
-											<span class="hint">This app uses a <code>&#123;colored, mono&#125;</code> icon mapping. Leave the field blank to keep it, or type one icon to replace it.</span>
-										{:else}
-											<span class="hint">Dashboard Icons (<code>di:</code>), Simple Icons (<code>si:</code>), a full URL, or blank for a letter tile.</span>
-										{/if}
-									</div>
-								</div>
-							</div>
-
-							<div class="group">
-								<div class="group-head">Health check</div>
-								<div class="form-grid">
-									<label class="field-label span-2">
-										<span>Health Check Target (IP / Host:Port / Docker)</span>
-										<input
-											class="field mono"
-											type="text"
-											bind:value={editor.form.health_check}
-											placeholder="e.g. 10.0.0.4:8080, https://..., or docker://fail2ban"
-										/>
-										<span class="hint">Admin-only. Leave blank to disable. Accepts an IP, host:port, http(s) URL, or docker://container; checks run every 45s.</span>
-									</label>
-								</div>
-							</div>
-
-							<div class="group">
-								<div class="group-head">Card presentation</div>
-								<div class="form-grid">
-									<div class="field-block span-2">
-										<span class="field-title">Icon style</span>
-										<div class="segmented full" role="radiogroup" aria-label="Icon style">
-											<button
-												type="button"
-												role="radio"
-												aria-checked={editor.form.icon_style !== 'bare'}
-												class="segmented-item"
-												class:is-active={editor.form.icon_style !== 'bare'}
-												onclick={() => (editor.form.icon_style = 'boxed')}
-											>Boxed</button>
-											<button
-												type="button"
-												role="radio"
-												aria-checked={editor.form.icon_style === 'bare'}
-												class="segmented-item"
-												class:is-active={editor.form.icon_style === 'bare'}
-												onclick={() => (editor.form.icon_style = 'bare')}
-											>Bare</button>
-										</div>
-										<span class="hint">Boxed keeps the square icon tile; bare removes it.</span>
-									</div>
-									<label class="field-label span-2">
-										<span>Accent colour</span>
-										<div class="accent-field">
-											<input
-												class="field mono"
-												type="text"
-												bind:value={editor.form.accent_color}
-												placeholder="#a855f7 or purple"
-											/>
-											{#if normalizeAccentColor(editor.form.accent_color)}
-												<span class="accent-swatch" style={`--swatch: ${normalizeAccentColor(editor.form.accent_color)}`}></span>
-											{/if}
-										</div>
-										<span class="hint">Optional hex, colour name, or var(--token). Adds a subtle keyline to this card.</span>
-									</label>
-									<label class="field-label span-2">
-										<span>Card size</span>
-										<select class="field" bind:value={editor.form.card_size}>
-											{#each CONFIG_CARD_SIZE_CHOICES as option}
-												<option value={option.id}>{option.label}</option>
-											{/each}
-										</select>
-										<span class="hint">Default follows the category layout, then the global card size.</span>
-									</label>
-								</div>
-							</div>
-
-							<div class="group">
-								<div class="group-head">Placement &amp; visibility</div>
-								<div class="segmented full" role="radiogroup" aria-label="Entry type">
-									<button
-										type="button"
-										role="radio"
-										aria-checked={!editor.form.service}
-										class="segmented-item"
-										class:is-active={!editor.form.service}
-										onclick={() => (editor.form.service = false)}
-									>Portal App</button>
-									<button
-										type="button"
-										role="radio"
-										aria-checked={editor.form.service}
-										class="segmented-item"
-										class:is-active={editor.form.service}
-										onclick={() => (editor.form.service = true)}
-									>Service</button>
-								</div>
-
-								<div class="form-grid">
-									<div class="field-block span-2">
-										<span class="field-title">Tags</span>
-										<TagInput
-											bind:values={editor.form.tags}
-											suggestions={tagSuggestions}
-											placeholder="Add a tag…"
-											label="App tags"
-										/>
-										<span class="hint">Ordered. The first tag is the category shown on the card and used for grouping.</span>
-									</div>
-									<div class="field-block span-2">
-										<span class="field-title">Groups</span>
-										<TagInput
-											bind:values={editor.form.groups}
-											suggestions={groupsSuggestions}
-											placeholder="Add an OIDC group…"
-											label="App groups"
-										/>
-										<span class="hint">Empty means everyone can see it. Users need at least one of these groups.</span>
-									</div>
-								</div>
-
-								<div class="toggle-stack">
-									<div class="toggle-row">
-										<div>
-											<span class="toggle-label">Default visible</span>
-											<span class="hint">Place it on a new user's dashboard automatically.</span>
-										</div>
-										{@render toggleSwitch(editor.form.default_visible, () => (editor.form.default_visible = !editor.form.default_visible), 'Default visible')}
-									</div>
-									<div class="toggle-row">
-										<div>
-											<span class="toggle-label">Self-hosted</span>
-											<span class="hint">List it in onboarding's self-hosted services.</span>
-										</div>
-										{@render toggleSwitch(editor.form.self_hosted, () => (editor.form.self_hosted = !editor.form.self_hosted), 'Self-hosted')}
-									</div>
-								</div>
-							</div>
-
-							{#if caddyEnabled}
-								<div class="group">
-									<AppCaddyEditor
-										bind:route={editor.caddyRoute}
-										caddyErrors={editor.caddyErrors || []}
-										caddyWarnings={editor.caddyWarnings || []}
-										disabled={editorSaving}
-									/>
-								</div>
-							{/if}
-
-							<div class="group">
-								<button
-									type="button"
-									class="group-toggle"
-									aria-expanded={editor.optionalOpen}
-									onclick={() => (editor.optionalOpen = !editor.optionalOpen)}
-								>
-									<span class="group-head inline">Optional links</span>
-									<span class="group-note">App stores and browser extension</span>
-									<span class="chevron" class:open={editor.optionalOpen} aria-hidden="true">&#9662;</span>
-								</button>
-								{#if editor.optionalOpen}
-									<div class="form-grid">
-										<label class="field-label span-2">
-											<span>iOS App Store</span>
-											<input class="field" type="text" inputmode="url" bind:value={editor.form.app_store.ios} placeholder="https://apps.apple.com/…" />
-										</label>
-										<label class="field-label span-2">
-											<span>Android Play Store</span>
-											<input class="field" type="text" inputmode="url" bind:value={editor.form.app_store.android} placeholder="https://play.google.com/…" />
-										</label>
-										<label class="field-label span-2">
-											<span>Browser extension</span>
-											<input class="field" type="text" inputmode="url" bind:value={editor.form.browser_extension} placeholder="https://…" />
-										</label>
-									</div>
-								{/if}
-							</div>
-						</div>
-
-						<div class="inspector-foot">
-							<div class="foot-left">
-								{#if editor.index !== null}
-									<button class="btn danger" type="button" onclick={() => editor && deleteApp(editor.index)}>Delete</button>
-								{/if}
-							</div>
-							<div class="foot-right">
-								{#if formDirty}<span class="foot-note">Unsaved entry</span>{/if}
-								<button class="btn ghost" type="button" disabled={!formDirty || editorSaving} onclick={discardEditor}>Discard</button>
-								<button class="btn primary" type="button" disabled={!formDirty || editorSaving} onclick={saveEditor}>
-									{editorSaving ? 'Saving…' : editor.index === null ? 'Add to draft' : 'Save Changes'}
-								</button>
-							</div>
-						</div>
-					{:else}
-						<div class="inspector-head">
-							<div class="inspector-titles">
-								<span class="inspector-kicker">Server defaults</span>
-								<span class="inspector-title">Search &amp; feature switches</span>
-							</div>
-						</div>
-
-						<div class="inspector-body">
-							<div class="group">
-								<div class="group-head">Web search</div>
-								<div class="toggle-row">
-									<div>
-										<span class="toggle-label">Web search</span>
-										<span class="hint">Show the search bar and submit web queries.</span>
-									</div>
-									{@render toggleSwitch(sectionOn('search'), () => setSectionEnabled('search', !sectionOn('search')), 'Web search')}
-								</div>
-								<div class="form-grid">
-									<label class="field-label span-2">
-										<span>Search URL</span>
-										<input
-											class="field mono"
-											type="text"
-											inputmode="url"
-											value={config.search?.url ?? ''}
-											oninput={(event) => setSearchField('url', event.currentTarget.value)}
-											placeholder="https://www.google.com/search"
-										/>
-									</label>
-									<label class="field-label">
-										<span>Query parameter</span>
-										<input
-											class="field mono"
-											type="text"
-											value={config.search?.param ?? ''}
-											oninput={(event) => setSearchField('param', event.currentTarget.value)}
-											placeholder="q"
-										/>
-									</label>
-									<label class="field-label">
-										<span>Display name</span>
-										<input
-											class="field"
-											type="text"
-											value={config.search?.name ?? ''}
-											oninput={(event) => setSearchField('name', event.currentTarget.value)}
-											placeholder="Google"
-										/>
-									</label>
-									<label class="field-label span-2">
-										<span>Icon</span>
-										<input
-											class="field mono"
-											type="text"
-											value={config.search?.icon ?? ''}
-											oninput={(event) => setSearchField('icon', event.currentTarget.value)}
-											placeholder="di:google"
-										/>
-									</label>
-								</div>
-							</div>
-
-							<div class="group">
-								<div class="group-head">Features</div>
-								<div class="toggle-stack">
-									{#each SERVER_SECTIONS as section (section.key)}
-										<div class="toggle-row">
-											<div>
-												<span class="toggle-label">{section.label}</span>
-												<span class="hint">{section.hint}</span>
+												<div class="min-w-0">
+													<div class="flex items-center gap-2 flex-wrap">
+														<span class="text-[0.8rem] font-semibold text-content truncate max-w-[14rem]">
+															{row.app.name || row.app.id || 'Untitled'}
+														</span>
+														<span class="type-badge" class:is-service={row.app.service === true}>
+															{row.app.service === true ? 'Service' : 'Portal'}
+														</span>
+													</div>
+													<div class="text-[0.68rem] text-content-dim font-mono truncate max-w-[18rem] mt-0.5">
+														{hostOf(row.app.url) || row.app.id}
+													</div>
+												</div>
 											</div>
-											{@render toggleSwitch(sectionOn(section.key), () => setSectionEnabled(section.key, !sectionOn(section.key)), section.label)}
-										</div>
-									{/each}
-								</div>
-							</div>
-
-							<div class="defaults-hint">
-								Changes here stay in the draft until you use <strong>Save Config</strong> in the header.
-							</div>
-						</div>
-					{/if}
-				</section>
-			</div>
-		{:else}
-			<div class="raw-pane">
-				<div class="raw-head">
-					<span class="hint">The raw file, exactly as on disk. Comments and formatting are preserved when you save from here.</span>
-					<span class="raw-head-actions">
-						<span class="hint">{lineCount} lines</span>
-						<button class="btn ghost small" type="button" disabled={!dirty} onclick={discard}>Discard</button>
-					</span>
+										</td>
+										<td>
+											<div class="flex items-center gap-1.5 flex-wrap">
+												{#if row.app.tags?.[0]}
+													<span class="meta-chip">{row.app.tags[0]}</span>
+												{:else}
+													<span class="meta-chip is-muted">Uncategorized</span>
+												{/if}
+												{#if row.app.groups?.length}
+													<span class="meta-chip is-group" title={`Groups: ${row.app.groups.join(', ')}`}>
+														{row.app.groups.length === 1 ? row.app.groups[0] : `${row.app.groups.length} groups`}
+													</span>
+												{/if}
+											</div>
+										</td>
+										<td>
+											{#if hc}
+												<span class="hc-chip is-{hc.kind}" title={row.app.health_check}>{hc.label}</span>
+											{:else}
+												<span class="text-[0.68rem] text-content-dim opacity-60">None</span>
+											{/if}
+										</td>
+										{#if caddyEnabled}
+											<td>
+												<span class="caddy-chip is-{caddy.state}">{caddy.label}</span>
+											</td>
+										{/if}
+										<td class="text-right" onclick={(e) => e.stopPropagation()}>
+											<div class="inline-flex items-center gap-1 justify-end">
+												<button
+													type="button"
+													class="row-icon-btn"
+													disabled={row.index === 0 || readOnly}
+													onclick={() => moveApp(row.index, -1)}
+													title="Move up"
+													aria-label="Move {row.app.name || row.app.id} up"
+												>↑</button>
+												<button
+													type="button"
+													class="row-icon-btn"
+													disabled={row.index >= apps.length - 1 || readOnly}
+													onclick={() => moveApp(row.index, 1)}
+													title="Move down"
+													aria-label="Move {row.app.name || row.app.id} down"
+												>↓</button>
+												<button
+													type="button"
+													class="row-edit-btn"
+													onclick={() => selectApp(row.index)}
+												>Edit</button>
+											</div>
+										</td>
+									</tr>
+								{/each}
+								{#if !filteredApps.length}
+									<tr>
+										<td colspan={caddyEnabled ? 5 : 4} class="py-10 text-center text-[0.76rem] text-content-dim">
+											{apps.length ? 'No apps or services match your search or filter.' : 'No apps configured yet. Click + Add App / Service to create one.'}
+										</td>
+									</tr>
+								{/if}
+							</tbody>
+						</table>
+					</div>
 				</div>
-				<div class="raw-editor">
+			{/if}
+
+		{:else if section === 'server'}
+			<!-- ═══ SERVER & FEATURES TAB ═══ -->
+			{#if !config}
+				<div class="rounded-xl border border-red-500/35 bg-red-500/8 px-4 py-3.5 text-[0.76rem] text-red-300">
+					<code>config.yml</code> has YAML syntax errors. Open the <strong>Raw YAML</strong> tab to repair it first.
+				</div>
+			{:else}
+				<div class="flex flex-col gap-6 max-w-4xl">
+					<section class="rounded-xl border border-border-card bg-surface-input/30 p-5 flex flex-col gap-4">
+						<div class="flex items-start justify-between gap-4">
+							<div>
+								<h4 class="text-[0.86rem] font-semibold text-content m-0">Web Search</h4>
+								<p class="text-[0.72rem] text-content-dim mt-1 leading-relaxed">
+									Default server-side web search bar behavior and fallback engine when users haven't chosen a personal override.
+								</p>
+							</div>
+							{@render toggleSwitch(sectionOn('search'), () => setSectionEnabled('search', !sectionOn('search')), 'Web search')}
+						</div>
+
+						<div class="grid gap-4 md:grid-cols-2">
+							<label class="cfg-field md:col-span-2">
+								<span>Search URL</span>
+								<input
+									class="cfg-input mono"
+									type="text"
+									inputmode="url"
+									value={config.search?.url ?? ''}
+									oninput={(event) => setSearchField('url', event.currentTarget.value)}
+									placeholder="https://www.google.com/search"
+								/>
+							</label>
+							<label class="cfg-field">
+								<span>Query parameter</span>
+								<input
+									class="cfg-input mono"
+									type="text"
+									value={config.search?.param ?? ''}
+									oninput={(event) => setSearchField('param', event.currentTarget.value)}
+									placeholder="q"
+								/>
+							</label>
+							<label class="cfg-field">
+								<span>Display name</span>
+								<input
+									class="cfg-input"
+									type="text"
+									value={config.search?.name ?? ''}
+									oninput={(event) => setSearchField('name', event.currentTarget.value)}
+									placeholder="Google"
+								/>
+							</label>
+							<label class="cfg-field md:col-span-2">
+								<span>Icon</span>
+								<input
+									class="cfg-input mono"
+									type="text"
+									value={config.search?.icon ?? ''}
+									oninput={(event) => setSearchField('icon', event.currentTarget.value)}
+									placeholder="di:google"
+								/>
+							</label>
+						</div>
+					</section>
+
+					<section class="rounded-xl border border-border-card bg-surface-input/30 p-5 flex flex-col gap-1">
+						<div class="mb-3">
+							<h4 class="text-[0.86rem] font-semibold text-content m-0">Global Feature Switches</h4>
+							<p class="text-[0.72rem] text-content-dim mt-1 leading-relaxed">
+								Enable or disable server-wide Holm modules across all users.
+							</p>
+						</div>
+						<div class="divide-y divide-border-card/60">
+							{#each SERVER_SECTIONS as item (item.key)}
+								<div class="flex items-center justify-between gap-4 py-3.5 first:pt-1 last:pb-1">
+									<div class="min-w-0">
+										<div class="text-[0.8rem] font-medium text-content">{item.label}</div>
+										<div class="text-[0.7rem] text-content-dim mt-0.5">{item.hint}</div>
+									</div>
+									{@render toggleSwitch(sectionOn(item.key), () => setSectionEnabled(item.key, !sectionOn(item.key)), item.label)}
+								</div>
+							{/each}
+						</div>
+					</section>
+				</div>
+			{/if}
+
+		{:else if section === 'yaml'}
+			<!-- ═══ RAW YAML TAB ═══ -->
+			<div class="flex flex-col gap-4">
+				<div class="rounded-xl border border-border-card bg-surface-input/30 px-4 py-3 flex items-center justify-between gap-4 flex-wrap">
+					<div class="flex items-center gap-2.5 flex-wrap text-[0.72rem]">
+						<span class="font-mono text-content">{status?.path || '/app/config.yml'}</span>
+						<span class={`text-[0.62rem] font-mono uppercase tracking-wider px-2 py-0.5 rounded-full border ${readOnly ? 'border-amber-500/35 bg-amber-500/10 text-amber-300' : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'}`}>
+							{readOnly ? 'Read-only' : 'Writable'}
+						</span>
+						<span class="text-content-dim font-mono text-[0.68rem]">· {lineCount} lines</span>
+					</div>
+					<div class="text-[0.68rem] text-content-dim font-mono" title="Rolling backup written before every save">
+						Backup: {backupLabel(status?.backup)}
+					</div>
+				</div>
+
+				<div class="raw-editor-frame">
 					<div class="raw-gutter" bind:this={gutterEl} aria-hidden="true">
-						{#each lineNumbers as line}
-							<div class="raw-line-number" class:error={errorLines.has(line)}>{line}</div>
+						{#each lineNumbers as line (line)}
+							<div class="raw-line-num" class:is-error={errorLines.has(line)}>{line}</div>
 						{/each}
 					</div>
 					<textarea
@@ -1353,630 +1134,688 @@
 			</div>
 		{/if}
 	</div>
+
+	<!-- ═══ SPACIOUS SLIDE-OVER DRAWER FOR APP / SERVICE DETAIL EDITOR ═══ -->
+	{#if section === 'apps' && editor}
+		<div
+			class="drawer-backdrop"
+			role="presentation"
+			onclick={(e) => {
+				if (e.target === e.currentTarget) closeDrawer();
+			}}
+		>
+			<div
+				class="drawer-panel"
+				role="dialog"
+				aria-modal="true"
+				aria-label={editor.index === null ? 'Add App or Service' : `Edit ${editor.form.name || editor.form.id}`}
+			>
+				<!-- Sticky Drawer Header -->
+				<div class="drawer-head">
+					<div class="flex items-center gap-3 min-w-0">
+						<AppIcon
+							icon={previewIcon}
+							name={editor.form.name || editor.form.id || 'App'}
+							size="w-6 h-6"
+							wrapSize="w-10 h-10"
+							wrap
+						/>
+						<div class="min-w-0">
+							<div class="text-[0.62rem] font-mono uppercase tracking-[0.16em] text-content-dim">
+								{editor.index === null ? 'New entry' : editor.form.service ? 'Editing Service' : 'Editing Portal App'}
+							</div>
+							<div class="text-[0.95rem] font-semibold text-content truncate">
+								{editor.form.name || editor.form.id || 'Untitled'}
+							</div>
+						</div>
+					</div>
+					<div class="flex items-center gap-1.5 shrink-0">
+						{#if editor.index !== null}
+							<button
+								type="button"
+								class="row-icon-btn"
+								onclick={() => editor?.index !== null && moveApp(editor.index, -1)}
+								disabled={editor.index === 0 || readOnly}
+								title="Move up"
+								aria-label="Move entry up"
+							>↑</button>
+							<button
+								type="button"
+								class="row-icon-btn"
+								onclick={() => editor?.index !== null && moveApp(editor.index, 1)}
+								disabled={editor.index >= apps.length - 1 || readOnly}
+								title="Move down"
+								aria-label="Move entry down"
+							>↓</button>
+						{/if}
+						<button
+							type="button"
+							class="w-8 h-8 rounded-lg border-none bg-transparent text-content-dim hover:text-content text-xl leading-none cursor-pointer flex items-center justify-center"
+							onclick={closeDrawer}
+							aria-label="Close drawer"
+						>&times;</button>
+					</div>
+				</div>
+
+				<!-- Single-Scroll Drawer Body -->
+				<div class="drawer-body">
+					{#if formError}
+						<div class="rounded-xl border border-red-500/35 bg-red-500/8 px-3.5 py-2.5 text-[0.74rem] text-red-300" role="alert">
+							{formError}
+						</div>
+					{/if}
+
+					<!-- SECTION 1: Identity & Appearance -->
+					<section class="drawer-section">
+						<div class="drawer-section-head">1. Identity &amp; Appearance</div>
+						<div class="grid gap-4 sm:grid-cols-2">
+							<label class="cfg-field">
+								<span>Name</span>
+								<input
+									class="cfg-input"
+									type="text"
+									value={editor.form.name}
+									oninput={(event) => onNameInput(event.currentTarget.value)}
+									placeholder="Jellyfin"
+								/>
+							</label>
+							<label class="cfg-field">
+								<span>ID</span>
+								<input
+									class="cfg-input mono"
+									type="text"
+									value={editor.form.id}
+									oninput={(event) => onIdInput(event.currentTarget.value)}
+									placeholder="jellyfin"
+								/>
+								<span class="cfg-hint">Stable key used by preferences &amp; Caddy routes.</span>
+							</label>
+							<label class="cfg-field sm:col-span-2">
+								<span>Description</span>
+								<textarea
+									class="cfg-input"
+									rows="2"
+									bind:value={editor.form.description}
+									placeholder="Short description shown under the card title on Portal and Services."
+								></textarea>
+							</label>
+
+							<div class="cfg-field sm:col-span-2">
+								<span>Tab Placement</span>
+								<div class="segmented" role="radiogroup" aria-label="Entry type">
+									<button
+										type="button"
+										role="radio"
+										aria-checked={!editor.form.service}
+										class="segmented-item"
+										class:is-active={!editor.form.service}
+										onclick={() => (editor.form.service = false)}
+									>Portal (Apps)</button>
+									<button
+										type="button"
+										role="radio"
+										aria-checked={editor.form.service}
+										class="segmented-item"
+										class:is-active={editor.form.service}
+										onclick={() => (editor.form.service = true)}
+									>Services (Admin-only)</button>
+								</div>
+							</div>
+
+							<div class="cfg-field">
+								<span>Category / Tags</span>
+								<TagInput
+									bind:values={editor.form.tags}
+									suggestions={tagSuggestions}
+									placeholder="Add a category or tag…"
+									label="App tags"
+								/>
+								<span class="cfg-hint">First tag is the category used for grouping.</span>
+							</div>
+							<div class="cfg-field">
+								<span>OIDC Groups</span>
+								<TagInput
+									bind:values={editor.form.groups}
+									suggestions={groupsSuggestions}
+									placeholder="Add an OIDC group…"
+									label="App groups"
+								/>
+								<span class="cfg-hint">Empty means visible to all users.</span>
+							</div>
+
+							<div class="cfg-field sm:col-span-2">
+								<span>Icon</span>
+								<div class="flex items-center gap-3">
+									<input
+										class="cfg-input mono flex-1"
+										type="text"
+										bind:value={editor.form.icon}
+										placeholder="di:jellyfin, si:jellyfin, or https://…"
+									/>
+									<AppIcon
+										icon={previewIcon}
+										name={editor.form.name || editor.form.id}
+										size="w-6 h-6"
+										wrapSize="w-10 h-10"
+										wrap
+									/>
+								</div>
+								<span class="cfg-hint">
+									{#if editor.iconIsObject}
+										Uses a <code>&#123;colored, mono&#125;</code> icon mapping. Leave blank to keep it.
+									{:else}
+										Dashboard Icons (<code>di:</code>), Simple Icons (<code>si:</code>), a URL, or blank for a letter tile.
+									{/if}
+								</span>
+							</div>
+
+							<div class="cfg-field">
+								<span>Icon Style</span>
+								<div class="segmented" role="radiogroup" aria-label="Icon style">
+									<button
+										type="button"
+										role="radio"
+										aria-checked={editor.form.icon_style !== 'bare'}
+										class="segmented-item"
+										class:is-active={editor.form.icon_style !== 'bare'}
+										onclick={() => (editor.form.icon_style = 'boxed')}
+									>Boxed</button>
+									<button
+										type="button"
+										role="radio"
+										aria-checked={editor.form.icon_style === 'bare'}
+										class="segmented-item"
+										class:is-active={editor.form.icon_style === 'bare'}
+										onclick={() => (editor.form.icon_style = 'bare')}
+									>Bare</button>
+								</div>
+							</div>
+
+							<label class="cfg-field">
+								<span>Card Size</span>
+								<select class="cfg-input" bind:value={editor.form.card_size}>
+									{#each CONFIG_CARD_SIZE_CHOICES as option (option.id)}
+										<option value={option.id}>{option.label}</option>
+									{/each}
+								</select>
+							</label>
+
+							<label class="cfg-field sm:col-span-2">
+								<span>Accent Colour</span>
+								<div class="flex items-center gap-2.5">
+									<input
+										class="cfg-input mono flex-1"
+										type="text"
+										bind:value={editor.form.accent_color}
+										placeholder="#a855f7 or purple"
+									/>
+									{#if normalizeAccentColor(editor.form.accent_color)}
+										<span
+											class="w-7 h-7 rounded-lg border border-border-card shrink-0"
+											style={`background: ${normalizeAccentColor(editor.form.accent_color)}`}
+										></span>
+									{/if}
+								</div>
+							</label>
+						</div>
+
+						<div class="flex flex-col gap-3 pt-2 border-t border-border-card/60">
+							<div class="flex items-center justify-between gap-4">
+								<div>
+									<div class="text-[0.76rem] font-medium text-content">Default visible</div>
+									<div class="cfg-hint">Place on a new user's dashboard automatically.</div>
+								</div>
+								{@render toggleSwitch(editor.form.default_visible, () => (editor.form.default_visible = !editor.form.default_visible), 'Default visible')}
+							</div>
+							<div class="flex items-center justify-between gap-4">
+								<div>
+									<div class="text-[0.76rem] font-medium text-content">Self-hosted</div>
+									<div class="cfg-hint">Include in onboarding's self-hosted services list.</div>
+								</div>
+								{@render toggleSwitch(editor.form.self_hosted, () => (editor.form.self_hosted = !editor.form.self_hosted), 'Self-hosted')}
+							</div>
+						</div>
+
+						<div class="pt-1">
+							<button
+								type="button"
+								class="flex items-center justify-between w-full text-left bg-transparent border-none p-0 cursor-pointer text-[0.72rem] text-content-dim hover:text-content transition"
+								aria-expanded={editor.optionalOpen}
+								onclick={() => (editor.optionalOpen = !editor.optionalOpen)}
+							>
+								<span>Optional app store &amp; browser extension links</span>
+								<span aria-hidden="true">{editor.optionalOpen ? '▴' : '▾'}</span>
+							</button>
+							{#if editor.optionalOpen}
+								<div class="grid gap-3 sm:grid-cols-2 mt-3">
+									<label class="cfg-field">
+										<span>iOS App Store</span>
+										<input class="cfg-input" type="text" inputmode="url" bind:value={editor.form.app_store.ios} placeholder="https://apps.apple.com/…" />
+									</label>
+									<label class="cfg-field">
+										<span>Android Play Store</span>
+										<input class="cfg-input" type="text" inputmode="url" bind:value={editor.form.app_store.android} placeholder="https://play.google.com/…" />
+									</label>
+									<label class="cfg-field sm:col-span-2">
+										<span>Browser extension</span>
+										<input class="cfg-input" type="text" inputmode="url" bind:value={editor.form.browser_extension} placeholder="https://…" />
+									</label>
+								</div>
+							{/if}
+						</div>
+					</section>
+
+					<!-- SECTION 2: Routing & Health Check -->
+					<section class="drawer-section">
+						<div class="drawer-section-head">2. Routing &amp; Health Check</div>
+						<div class="grid gap-4">
+							<label class="cfg-field">
+								<span>Target URL</span>
+								<input
+									class="cfg-input mono"
+									type="text"
+									inputmode="url"
+									bind:value={editor.form.url}
+									placeholder="https://jellyfin.example.com"
+								/>
+							</label>
+
+							<label class="cfg-field">
+								<span>Health Check Target (IP / Host:Port / HTTP / Docker)</span>
+								<input
+									class="cfg-input mono"
+									type="text"
+									list="holm-docker-containers"
+									bind:value={editor.form.health_check}
+									placeholder="e.g. 10.0.0.4:8080, https://..., or docker://jellyfin"
+								/>
+								<datalist id="holm-docker-containers">
+									{#each dockerContainers as container (container.name)}
+										<option value={`docker://${container.name}`}>{container.state ? `${container.name} (${container.state})` : container.name}</option>
+									{/each}
+								</datalist>
+								<span class="cfg-hint">
+									Admin-only health check polled every 45s. Leave blank to disable.
+								</span>
+							</label>
+
+							{#if dockerAvailable && matchingDockerContainers.length}
+								<div class="flex flex-col gap-1.5">
+									<span class="text-[0.64rem] font-medium uppercase tracking-wider text-content-dim">
+										Quick-fill Docker container
+									</span>
+									<div class="flex flex-wrap gap-1.5">
+										{#each matchingDockerContainers as container (container.name)}
+											<button
+												type="button"
+												class="docker-pill"
+												class:is-running={container.state === 'running'}
+												onclick={() => (editor.form.health_check = `docker://${container.name}`)}
+												title={container.image || container.state}
+											>
+												<span class="docker-dot" aria-hidden="true"></span>
+												<span>docker://{container.name}</span>
+											</button>
+										{/each}
+									</div>
+								</div>
+							{/if}
+						</div>
+					</section>
+
+					<!-- SECTION 3: Caddy Reverse Proxy -->
+					{#if caddyEnabled}
+						<section class="drawer-section">
+							<div class="drawer-section-head">3. Caddy Reverse Proxy</div>
+							<AppCaddyEditor
+								bind:route={editor.caddyRoute}
+								caddyErrors={editor.caddyErrors || []}
+								caddyWarnings={editor.caddyWarnings || []}
+								disabled={editorSaving}
+							/>
+						</section>
+					{/if}
+				</div>
+
+				<!-- Sticky Drawer Footer -->
+				<div class="drawer-foot">
+					<div>
+						{#if editor.index !== null}
+							<button
+								type="button"
+								class="px-3 py-2 rounded-lg border border-red-500/30 bg-transparent text-red-400 text-[0.74rem] font-medium cursor-pointer hover:border-red-500/60 hover:bg-red-500/8 disabled:opacity-40 transition"
+								disabled={readOnly || editorSaving}
+								onclick={() => editor && deleteApp(editor.index)}
+							>Delete</button>
+						{/if}
+					</div>
+					<div class="flex items-center gap-2.5">
+						{#if formDirty}
+							<span class="text-[0.68rem] font-mono text-amber-300">Unsaved</span>
+						{/if}
+						<button
+							type="button"
+							class="px-3 py-2 rounded-lg border border-border-card bg-transparent text-content-dim text-[0.74rem] font-medium cursor-pointer hover:text-content disabled:opacity-35 transition"
+							disabled={!formDirty || editorSaving}
+							onclick={discardEditor}
+						>Discard</button>
+						<button
+							type="button"
+							class="px-4 py-2 rounded-lg border border-border-card bg-surface-card-strong text-content text-[0.74rem] font-semibold cursor-pointer hover:brightness-110 disabled:opacity-35 transition"
+							disabled={!formDirty || editorSaving}
+							onclick={saveEditor}
+						>{editorSaving ? 'Saving…' : editor.index === null ? 'Add to Draft' : 'Save Changes'}</button>
+					</div>
+				</div>
+			</div>
+		</div>
+	{/if}
 {/if}
 
 <style>
-	.config-tab {
-		display: flex;
-		flex: 1 1 auto;
-		flex-direction: column;
-		gap: 0.65rem;
-		height: 100%;
-		min-height: 0;
-		padding: 0.85rem 1rem;
-	}
-	.config-loading {
-		padding: 2rem 0.5rem;
-		color: var(--text-dim);
-		font-family: var(--font-mono, ui-monospace, monospace);
-		font-size: 0.75rem;
-		text-align: center;
-	}
-	.config-head {
-		display: flex;
-		align-items: flex-start;
-		justify-content: space-between;
-		gap: 1rem;
-		flex-wrap: wrap;
-	}
-	.config-intro {
-		min-width: 0;
-	}
-	.config-title {
-		color: var(--text);
-		font-size: 0.9rem;
-		font-weight: 600;
-	}
-	.config-sub {
-		max-width: 46rem;
-		margin: 0.25rem 0 0;
-		color: var(--text-dim);
-		font-size: 0.7rem;
-		line-height: 1.45;
-	}
-	.status-strip {
-		display: flex;
-		align-items: center;
-		gap: 0.4rem;
-		flex-wrap: wrap;
-		min-width: 0;
-		padding: 0.4rem 0.6rem;
-		border: 1px solid var(--glass-border);
-		border-radius: 9px;
-		background: var(--input-bg);
-		font-size: 0.66rem;
-	}
-	.status-strip .path {
-		max-width: 100%;
-		color: var(--text-muted);
-		font-family: var(--font-mono, ui-monospace, monospace);
-		overflow-wrap: anywhere;
-	}
-	.status-strip .muted {
-		color: var(--text-dim);
-		overflow-wrap: anywhere;
-	}
-	.segmented {
-		display: inline-flex;
-		gap: 0.15rem;
-		padding: 0.15rem;
-		border: 1px solid var(--glass-border);
-		border-radius: 9px;
-		background: var(--input-bg);
-	}
-	.segmented.full {
-		display: flex;
+	.apps-table {
 		width: 100%;
-	}
-	.segmented.full .segmented-item {
-		flex: 1 1 0;
-		text-align: center;
-	}
-	.segmented-item {
-		padding: 0.35rem 0.7rem;
-		border: none;
-		border-radius: 6px;
-		background: transparent;
-		color: var(--text-dim);
-		font-family: inherit;
-		font-size: 0.7rem;
-		cursor: pointer;
-		transition: background 0.15s, color 0.15s;
-	}
-	.segmented-item:hover {
-		color: var(--text);
-	}
-	.segmented-item.is-active {
-		background: var(--segment-on);
-		color: var(--text);
-	}
-	.split {
-		display: grid;
-		grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
-		gap: 0.75rem;
-		flex: 1 1 auto;
-		min-height: 0;
-	}
-	.master-pane,
-	.inspector-pane {
-		display: flex;
-		flex-direction: column;
-		min-width: 0;
-		min-height: 0;
-		border: 1px solid var(--glass-border);
-		border-radius: 12px;
-		background: var(--input-bg);
-		overflow: hidden;
-	}
-	.master-tools {
-		display: flex;
-		gap: 0.4rem;
-		padding: 0.55rem 0.55rem 0.35rem;
-	}
-	.master-tools .field {
-		flex: 1 1 auto;
-		min-width: 0;
-	}
-	.filter-row {
-		display: flex;
-		align-items: center;
-		gap: 0.25rem;
-		padding: 0 0.55rem 0.5rem;
-	}
-	.filter-pill {
-		padding: 0.22rem 0.6rem;
-		border: 1px solid var(--glass-border);
-		border-radius: 9999px;
-		background: transparent;
-		color: var(--text-dim);
-		font-family: inherit;
-		font-size: 0.66rem;
-		cursor: pointer;
-		transition: background 0.15s, color 0.15s, border-color 0.15s;
-	}
-	.filter-pill:hover {
-		color: var(--text);
-	}
-	.filter-pill.is-active {
-		background: var(--segment-on);
-		border-color: var(--pill-border);
-		color: var(--text);
-	}
-	.filter-row .count {
-		margin-left: auto;
-		color: var(--text-dim);
-		font-family: var(--font-mono, ui-monospace, monospace);
-		font-size: 0.62rem;
-	}
-	.master-list {
-		display: flex;
-		flex-direction: column;
-		gap: 0.2rem;
-		flex: 1 1 auto;
-		min-height: 0;
-		padding: 0 0.45rem 0.5rem;
-		overflow-y: auto;
-	}
-	.app-row,
-	.defaults-row {
-		display: flex;
-		align-items: center;
-		gap: 0.55rem;
-		width: 100%;
-		min-width: 0;
-		padding: 0.42rem 0.5rem;
-		border: 1px solid transparent;
-		border-radius: 9px;
-		background: transparent;
-		color: inherit;
-		font-family: inherit;
+		border-collapse: collapse;
 		text-align: left;
-		cursor: pointer;
-		transition: background 0.15s, border-color 0.15s;
 	}
-	.app-row:hover,
-	.defaults-row:hover {
-		background: var(--surface-card, var(--input-bg));
-		border-color: var(--glass-border);
-	}
-	.app-row.is-active,
-	.defaults-row.is-active {
-		background: var(--segment-on);
-		border-color: var(--pill-border);
-	}
-	.defaults-row {
-		margin-top: 0.25rem;
-		border-top: 1px solid var(--glass-border);
-		border-radius: 9px;
-	}
-	.app-icon,
-	.settings-glyph {
-		flex: 0 0 auto;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		color: var(--text-muted);
-	}
-	.settings-glyph {
-		width: 2rem;
-		height: 2rem;
-		border-radius: 22%;
-		border: 1px solid var(--glass-border);
-		background: var(--surface-card-strong, var(--input-bg));
-	}
-	.settings-glyph svg {
-		width: 1rem;
-		height: 1rem;
-	}
-	.app-main {
-		display: flex;
-		flex-direction: column;
-		gap: 0.15rem;
-		flex: 1 1 auto;
-		min-width: 0;
-	}
-	.app-name {
-		color: var(--text);
-		font-size: 0.76rem;
-		font-weight: 500;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	.app-meta {
-		display: flex;
-		align-items: center;
-		gap: 0.25rem;
-		min-width: 0;
-		overflow: hidden;
-	}
-	.chip {
-		max-width: 100%;
-		padding: 0.06rem 0.35rem;
-		border: 1px solid var(--glass-border);
-		border-radius: 9999px;
-		color: var(--text-muted);
-		font-family: var(--font-mono, ui-monospace, monospace);
-		font-size: 0.6rem;
-		line-height: 1.3;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	.chip.muted {
-		color: var(--text-dim);
-		border-style: dashed;
-	}
-	.pill {
-		flex: 0 0 auto;
-		padding: 0.08rem 0.4rem;
-		border: 1px solid var(--glass-border);
-		border-radius: 9999px;
-		font-family: var(--font-mono, ui-monospace, monospace);
-		font-size: 0.6rem;
-		line-height: 1.35;
-		white-space: nowrap;
-	}
-	.pill.ok {
-		color: #4ade80;
-		border-color: rgba(74, 222, 128, 0.35);
-	}
-	.pill.danger {
-		color: #f87171;
-		border-color: rgba(248, 113, 113, 0.35);
-	}
-	.pill.warn {
-		color: #fbbf24;
-		border-color: rgba(251, 191, 36, 0.35);
-	}
-	.pill.service {
-		color: var(--text-muted);
-		border-color: var(--pill-border);
-		font-size: 0.56rem;
-	}
-	.inspector-head {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.75rem;
-		flex: 0 0 auto;
-		padding: 0.6rem 0.85rem;
-		border-bottom: 1px solid var(--glass-border);
-	}
-	.inspector-titles {
-		display: flex;
-		flex-direction: column;
-		gap: 0.1rem;
-		min-width: 0;
-	}
-	.inspector-kicker {
-		color: var(--text-dim);
-		font-family: var(--font-mono, ui-monospace, monospace);
-		font-size: 0.58rem;
-		letter-spacing: 0.12em;
-		text-transform: uppercase;
-	}
-	.inspector-title {
-		color: var(--text);
-		font-size: 0.82rem;
-		font-weight: 600;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	.inspector-tools {
-		display: flex;
-		gap: 0.25rem;
-		flex: 0 0 auto;
-	}
-	.inspector-body {
-		display: flex;
-		flex-direction: column;
-		gap: 0.9rem;
-		flex: 1 1 auto;
-		min-height: 0;
-		padding: 0.85rem;
-		overflow-y: auto;
-	}
-	.inspector-foot {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.6rem;
-		flex: 0 0 auto;
-		padding: 0.6rem 0.85rem;
-		border-top: 1px solid var(--glass-border);
-		background: var(--surface-card-strong, var(--input-bg));
-	}
-	.foot-left,
-	.foot-right {
-		display: flex;
-		align-items: center;
-		gap: 0.4rem;
-		flex-wrap: wrap;
-	}
-	.foot-right {
-		justify-content: flex-end;
-	}
-	.foot-note {
-		color: #fbbf24;
-		font-family: var(--font-mono, ui-monospace, monospace);
-		font-size: 0.6rem;
-	}
-	.group {
-		display: flex;
-		flex-direction: column;
-		gap: 0.6rem;
-		padding-bottom: 0.9rem;
-		border-bottom: 1px solid var(--glass-border);
-	}
-	.group:last-child {
-		padding-bottom: 0;
-		border-bottom: none;
-	}
-	.group-head {
-		color: var(--text-muted);
-		font-size: 0.62rem;
-		font-weight: 700;
-		letter-spacing: 0.16em;
-		text-transform: uppercase;
-	}
-	.group-head.inline {
-		flex: 0 0 auto;
-	}
-	.group-toggle {
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-		width: 100%;
-		padding: 0;
-		border: none;
-		background: transparent;
-		color: inherit;
-		font-family: inherit;
-		text-align: left;
-		cursor: pointer;
-	}
-	.group-note {
+	.apps-table th {
+		padding: 0.7rem 1rem;
+		border-bottom: 1px solid var(--card-border);
+		background: color-mix(in srgb, var(--input-bg) 70%, transparent);
 		color: var(--text-dim);
 		font-size: 0.64rem;
-		flex: 1 1 auto;
-		min-width: 0;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.12em;
+		white-space: nowrap;
 	}
-	.chevron {
-		flex: 0 0 auto;
+	.apps-table td {
+		padding: 0.78rem 1rem;
+		border-bottom: 1px solid color-mix(in srgb, var(--card-border) 60%, transparent);
+		vertical-align: middle;
+	}
+	.apps-table tbody tr:last-child td {
+		border-bottom: 0;
+	}
+	.apps-row {
+		cursor: pointer;
+		transition: background 140ms ease;
+	}
+	.apps-row:hover {
+		background: var(--card-hover);
+	}
+	.apps-row.is-selected {
+		background: color-mix(in srgb, var(--accent) 10%, transparent);
+	}
+	.type-badge {
+		padding: 0.1rem 0.45rem;
+		border-radius: 9999px;
+		border: 1px solid var(--card-border);
+		background: var(--input-bg);
 		color: var(--text-dim);
-		font-size: 0.7rem;
-		transition: transform 0.15s;
+		font-size: 0.6rem;
+		font-weight: 600;
+		text-transform: uppercase;
+		letter-spacing: 0.05em;
 	}
-	.chevron.open {
-		transform: rotate(180deg);
+	.type-badge.is-service {
+		border-color: color-mix(in srgb, var(--accent) 42%, var(--card-border));
+		background: color-mix(in srgb, var(--accent) 12%, transparent);
+		color: var(--accent);
 	}
-	.defaults-hint {
-		padding: 0.55rem 0.65rem;
-		border: 1px dashed var(--glass-border);
-		border-radius: 8px;
-		color: var(--text-dim);
-		font-size: 0.66rem;
-		line-height: 1.45;
-	}
-	.defaults-hint strong {
-		color: var(--text-muted);
-	}
-	.empty {
-		padding: 1.2rem 0.75rem;
-		border: 1px dashed var(--glass-border);
-		border-radius: 9px;
-		color: var(--text-dim);
-		font-family: var(--font-mono, ui-monospace, monospace);
-		font-size: 0.68rem;
-		text-align: center;
-	}
-	.btn {
-		padding: 0.38rem 0.65rem;
-		border: 1px solid var(--glass-border);
-		border-radius: 8px;
+	.meta-chip {
+		display: inline-flex;
+		align-items: center;
+		padding: 0.16rem 0.5rem;
+		border-radius: 9999px;
+		border: 1px solid var(--card-border);
 		background: var(--input-bg);
 		color: var(--text-muted);
-		font-family: inherit;
-		font-size: 0.7rem;
-		font-weight: 500;
+		font-size: 0.66rem;
+	}
+	.meta-chip.is-muted {
+		color: var(--text-dim);
+		opacity: 0.7;
+	}
+	.meta-chip.is-group {
+		font-family: var(--font-mono, ui-monospace, monospace);
+		font-size: 0.62rem;
+	}
+	.hc-chip {
+		display: inline-flex;
+		align-items: center;
+		max-width: 14rem;
+		overflow: hidden;
+		text-overflow: ellipsis;
 		white-space: nowrap;
-		cursor: pointer;
-		transition: background 0.15s, color 0.15s, border-color 0.15s, opacity 0.15s;
+		padding: 0.18rem 0.55rem;
+		border-radius: 9999px;
+		border: 1px solid var(--card-border);
+		background: var(--input-bg);
+		color: var(--text-muted);
+		font-family: var(--font-mono, ui-monospace, monospace);
+		font-size: 0.64rem;
 	}
-	.btn:hover:not(:disabled) {
-		color: var(--text);
-		border-color: var(--pill-border);
+	.hc-chip.is-docker {
+		border-color: rgba(56, 189, 248, 0.35);
+		background: rgba(56, 189, 248, 0.09);
+		color: #7dd3fc;
 	}
-	.btn:disabled {
-		cursor: not-allowed;
-		opacity: 0.4;
+	.hc-chip.is-http {
+		border-color: rgba(16, 185, 129, 0.35);
+		background: rgba(16, 185, 129, 0.09);
+		color: #6ee7b7;
 	}
-	.btn.primary {
-		background: var(--text);
-		border-color: var(--text);
-		color: var(--bg);
+	.caddy-chip {
+		display: inline-flex;
+		align-items: center;
+		padding: 0.16rem 0.55rem;
+		border-radius: 9999px;
+		font-family: var(--font-mono, ui-monospace, monospace);
+		font-size: 0.62rem;
+		font-weight: 600;
 	}
-	.btn.primary:hover:not(:disabled) {
-		background: var(--text);
-		color: var(--bg);
-		opacity: 0.9;
+	.caddy-chip.is-active {
+		border: 1px solid rgba(16, 185, 129, 0.38);
+		background: rgba(16, 185, 129, 0.12);
+		color: #6ee7b7;
 	}
-	.btn.ghost {
-		background: transparent;
+	.caddy-chip.is-disabled {
+		border: 1px solid rgba(245, 158, 11, 0.35);
+		background: rgba(245, 158, 11, 0.1);
+		color: #fcd34d;
 	}
-	.btn.small {
-		padding: 0.24rem 0.45rem;
-		font-size: 0.65rem;
+	.caddy-chip.is-off {
+		border: 1px solid var(--card-border);
+		background: var(--input-bg);
+		color: var(--text-dim);
+		opacity: 0.7;
 	}
-	.btn.danger {
-		color: #f87171;
-	}
-	.btn.danger:hover:not(:disabled) {
-		color: #fecaca;
-		border-color: rgba(248, 113, 113, 0.45);
-		background: rgba(248, 113, 113, 0.08);
-	}
-	.icon-btn {
+	.row-icon-btn {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		width: 1.55rem;
-		height: 1.55rem;
-		padding: 0;
-		border: 1px solid var(--glass-border);
-		border-radius: 6px;
+		width: 1.75rem;
+		height: 1.75rem;
+		border: 1px solid var(--card-border);
+		border-radius: 0.45rem;
 		background: transparent;
 		color: var(--text-dim);
-		font-size: 0.72rem;
+		font-size: 0.7rem;
 		cursor: pointer;
+		transition: background 140ms ease, color 140ms ease;
 	}
-	.icon-btn:hover:not(:disabled) {
-		color: var(--text);
-		border-color: var(--pill-border);
-	}
-	.icon-btn:disabled {
-		opacity: 0.3;
-		cursor: not-allowed;
-	}
-	.field {
-		width: 100%;
-		min-width: 0;
-		padding: 0.42rem 0.52rem;
-		border: 1px solid var(--glass-border);
-		border-radius: 8px;
+	.row-icon-btn:hover:not(:disabled) {
 		background: var(--input-bg);
 		color: var(--text);
-		font-family: inherit;
-		font-size: 0.72rem;
-		line-height: 1.4;
-		outline: none;
-		transition: border-color 0.15s;
 	}
-	.field:focus {
-		border-color: var(--pill-border);
+	.row-icon-btn:disabled {
+		opacity: 0.3;
+		cursor: default;
 	}
-	.field.mono {
-		font-family: var(--font-mono, ui-monospace, monospace);
-		font-size: 0.7rem;
+	.row-edit-btn {
+		padding: 0.3rem 0.65rem;
+		border: 1px solid var(--card-border);
+		border-radius: 0.45rem;
+		background: var(--input-bg);
+		color: var(--text);
+		font-size: 0.68rem;
+		font-weight: 500;
+		cursor: pointer;
+		transition: filter 140ms ease;
 	}
-	textarea.field {
-		resize: vertical;
-		min-height: 2.5rem;
+	.row-edit-btn:hover {
+		filter: brightness(1.12);
 	}
-	.form-grid {
-		display: grid;
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-		gap: 0.55rem 0.65rem;
+
+	/* Slide-over Drawer */
+	.drawer-backdrop {
+		position: fixed;
+		inset: 0;
+		z-index: 120;
+		display: flex;
+		justify-content: flex-end;
+		background: rgba(0, 0, 0, 0.45);
+		backdrop-filter: blur(4px);
 	}
-	.span-2 {
-		grid-column: 1 / -1;
-	}
-	.field-label,
-	.field-block {
+	.drawer-panel {
 		display: flex;
 		flex-direction: column;
-		gap: 0.25rem;
-		min-width: 0;
+		width: 100%;
+		max-width: 44rem;
+		height: 100%;
+		background: var(--modal-bg);
+		border-left: 1px solid var(--card-border);
+		box-shadow: -20px 0 60px rgba(0, 0, 0, 0.45);
 	}
-	.field-label > span:first-child,
-	.field-title {
-		color: var(--text-muted);
-		font-size: 0.66rem;
-		font-weight: 600;
-	}
-	.hint {
-		color: var(--text-dim);
-		font-size: 0.62rem;
-		line-height: 1.4;
-	}
-	.hint code,
-	.config-sub code,
-	.notice code {
-		padding: 0.02rem 0.2rem;
-		border-radius: 4px;
-		background: var(--input-bg);
-		font-family: var(--font-mono, ui-monospace, monospace);
-		font-size: 0.94em;
-	}
-	.accent-field {
-		display: flex;
-		align-items: center;
-		gap: 0.45rem;
-	}
-	.accent-field .field {
-		flex: 1 1 auto;
-		min-width: 0;
-	}
-	.accent-swatch {
-		width: 1.15rem;
-		height: 1.15rem;
+	.drawer-head {
 		flex: 0 0 auto;
-		border-radius: 9999px;
-		border: 1px solid var(--glass-border);
-		background: var(--swatch);
-		box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18), 0 0 10px -3px var(--swatch);
-	}
-	.icon-row {
-		display: flex;
-		align-items: center;
-		gap: 0.45rem;
-	}
-	.icon-row .field {
-		flex: 1 1 auto;
-	}
-	.icon-preview {
-		flex: 0 0 auto;
-		display: flex;
-	}
-	.toggle-stack {
-		border: 1px solid var(--glass-border);
-		border-radius: 9px;
-		overflow: hidden;
-	}
-	.toggle-row {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: 0.75rem;
-		padding: 0.45rem 0.55rem;
-		border-top: 1px solid var(--glass-border);
+		gap: 1rem;
+		padding: 1rem 1.5rem;
+		border-bottom: 1px solid var(--card-border);
 	}
-	.toggle-row:first-child {
-		border-top: none;
-	}
-	.toggle-row > div {
+	.drawer-body {
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow-y: auto;
+		padding: 1.5rem;
 		display: flex;
 		flex-direction: column;
-		gap: 0.1rem;
-		min-width: 0;
+		gap: 1.5rem;
 	}
-	.toggle-label {
-		color: var(--text);
-		font-size: 0.72rem;
-		font-weight: 500;
+	.drawer-section {
+		display: flex;
+		flex-direction: column;
+		gap: 1rem;
+		padding: 1.15rem;
+		border: 1px solid var(--card-border);
+		border-radius: 0.85rem;
+		background: color-mix(in srgb, var(--input-bg) 35%, transparent);
 	}
-	.switch {
+	.drawer-section-head {
+		font-size: 0.7rem;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.14em;
+		color: var(--text-dim);
+	}
+	.drawer-foot {
 		flex: 0 0 auto;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1rem;
+		padding: 0.9rem 1.5rem;
+		border-top: 1px solid var(--card-border);
+		background: color-mix(in srgb, var(--modal-bg) 96%, transparent);
+	}
+
+	/* Form controls */
+	.cfg-field {
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+	}
+	.cfg-field > span:first-child {
+		font-size: 0.7rem;
+		font-weight: 500;
+		color: var(--text-muted);
+	}
+	.cfg-input {
+		width: 100%;
+		padding: 0.55rem 0.75rem;
+		border: 1px solid var(--input-border, var(--card-border));
+		border-radius: 0.6rem;
+		background: var(--input-bg);
+		color: var(--text);
+		font-size: 0.78rem;
+		line-height: 1.4;
+		outline: none;
+		transition: border-color 140ms ease;
+	}
+	.cfg-input:focus {
+		border-color: var(--accent);
+	}
+	.cfg-hint {
+		font-size: 0.66rem;
+		color: var(--text-dim);
+		line-height: 1.4;
+	}
+	.mono {
+		font-family: var(--font-mono, ui-monospace, monospace);
+	}
+
+	.docker-pill {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35rem;
+		padding: 0.24rem 0.55rem;
+		border: 1px solid var(--card-border);
+		border-radius: 9999px;
+		background: var(--input-bg);
+		color: var(--text-muted);
+		font-family: var(--font-mono, ui-monospace, monospace);
+		font-size: 0.64rem;
+		cursor: pointer;
+		transition: border-color 140ms ease, color 140ms ease;
+	}
+	.docker-pill:hover {
+		border-color: var(--accent);
+		color: var(--text);
+	}
+	.docker-dot {
+		width: 0.4rem;
+		height: 0.4rem;
+		border-radius: 9999px;
+		background: #64748b;
+	}
+	.docker-pill.is-running .docker-dot {
+		background: #10b981;
+	}
+
+	.cfg-switch {
 		padding: 0;
-		border: none;
+		border: 0;
 		background: transparent;
 		cursor: pointer;
+		flex: 0 0 auto;
 	}
-	.switch-track {
-		display: block;
+	.cfg-switch-track {
 		position: relative;
+		display: block;
 		width: 2.25rem;
 		height: 1.25rem;
 		border-radius: 9999px;
 		background: var(--toggle-off);
-		transition: background 0.2s;
+		transition: background 180ms ease;
 	}
-	.switch-track.on {
+	.cfg-switch-track.is-on {
 		background: var(--toggle-on);
 	}
-	.switch-knob {
+	.cfg-switch-knob {
 		position: absolute;
 		top: 0.125rem;
 		left: 0.125rem;
@@ -1984,189 +1823,56 @@
 		height: 1rem;
 		border-radius: 9999px;
 		background: var(--toggle-knob);
-		box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
-		transition: transform 0.2s;
+		box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+		transition: transform 180ms ease;
 	}
-	.switch-track.on .switch-knob {
+	.cfg-switch-track.is-on .cfg-switch-knob {
 		transform: translateX(1rem);
 	}
-	.raw-pane {
+
+	/* Raw YAML editor */
+	.raw-editor-frame {
 		display: flex;
-		flex-direction: column;
-		gap: 0.5rem;
-		flex: 1 1 auto;
-		min-height: 0;
-	}
-	.raw-head {
-		display: flex;
-		align-items: flex-start;
-		justify-content: space-between;
-		gap: 0.5rem;
-		flex-wrap: wrap;
-	}
-	.raw-head-actions {
-		display: flex;
-		align-items: center;
-		gap: 0.5rem;
-	}
-	.raw-editor {
-		display: flex;
-		flex: 1 1 auto;
-		min-height: 0;
-		border: 1px solid var(--glass-border);
-		border-radius: 10px;
-		background: var(--bg);
+		width: 100%;
+		min-height: 62vh;
+		border: 1px solid var(--card-border);
+		border-radius: 0.85rem;
+		background: color-mix(in srgb, var(--input-bg) 80%, transparent);
 		overflow: hidden;
 	}
 	.raw-gutter {
 		flex: 0 0 auto;
-		min-width: 2.2rem;
-		padding: 0.6rem 0.35rem 0.6rem 0.45rem;
-		border-right: 1px solid var(--glass-border);
-		overflow: hidden;
+		min-width: 3rem;
+		padding: 0.8rem 0.55rem;
+		border-right: 1px solid var(--card-border);
+		background: color-mix(in srgb, var(--input-bg) 60%, transparent);
 		color: var(--text-dim);
 		font-family: var(--font-mono, ui-monospace, monospace);
-		font-size: 0.7rem;
-		line-height: 1.5;
+		font-size: 0.74rem;
+		line-height: 1.6;
 		text-align: right;
 		user-select: none;
+		overflow: hidden;
 	}
-	.raw-line-number.error {
+	.raw-line-num.is-error {
 		color: #f87171;
 		font-weight: 700;
 	}
 	.raw-textarea {
 		flex: 1 1 auto;
 		min-width: 0;
-		min-height: 0;
-		padding: 0.6rem 0.7rem;
-		border: none;
-		outline: none;
-		resize: none;
+		width: 100%;
+		min-height: 62vh;
+		padding: 0.8rem 1rem;
+		border: 0;
 		background: transparent;
 		color: var(--text);
 		font-family: var(--font-mono, ui-monospace, monospace);
-		font-size: 0.7rem;
-		line-height: 1.5;
-		white-space: pre;
-		overflow: auto;
+		font-size: 0.74rem;
+		line-height: 1.6;
 		tab-size: 2;
-	}
-	.notice {
-		display: flex;
-		align-items: center;
-		gap: 0.4rem;
-		flex-wrap: wrap;
-		padding: 0.5rem 0.6rem;
-		border: 1px solid var(--glass-border);
-		border-left: 3px solid var(--pill-border);
-		border-radius: 8px;
-		background: var(--input-bg);
-		color: var(--text-muted);
-		font-size: 0.68rem;
-		line-height: 1.45;
-	}
-	.notice.danger {
-		border-left-color: #f87171;
-		color: var(--text-muted);
-	}
-	.notice strong {
-		color: var(--text);
-	}
-	.error-panel {
-		max-height: 9rem;
-		padding: 0.6rem 0.7rem;
-		border: 1px solid rgba(248, 113, 113, 0.35);
-		border-left: 3px solid #f87171;
-		border-radius: 8px;
-		background: rgba(248, 113, 113, 0.06);
-		overflow-y: auto;
-	}
-	.error-title {
-		color: #fca5a5;
-		font-size: 0.7rem;
-		font-weight: 600;
-	}
-	.error-panel ul {
-		display: flex;
-		flex-direction: column;
-		gap: 0.2rem;
-		margin: 0.35rem 0 0;
-		padding: 0;
-		list-style: none;
-	}
-	.error-panel li {
-		color: var(--text-muted);
-		font-family: var(--font-mono, ui-monospace, monospace);
-		font-size: 0.66rem;
-		line-height: 1.4;
-		overflow-wrap: anywhere;
-	}
-	.error-link {
-		padding: 0;
-		border: none;
-		background: transparent;
-		color: #fca5a5;
-		font: inherit;
-		text-align: left;
-		cursor: pointer;
-	}
-	.error-link:hover {
-		text-decoration: underline;
-	}
-	.config-toast {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.5rem;
-		flex: 0 0 auto;
-		padding: 0.5rem 0.6rem;
-		border: 1px solid var(--glass-border);
-		border-left: 3px solid #4ade80;
-		border-radius: 8px;
-		background: var(--surface-2, var(--input-bg));
-		color: var(--text-muted);
-		font-size: 0.68rem;
-		box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
-	}
-	.config-toast.error {
-		border-left-color: #f87171;
-	}
-	.toast-close {
-		padding: 0 0.25rem;
-		border: none;
-		background: transparent;
-		color: var(--text-dim);
-		font-size: 1rem;
-		line-height: 1;
-		cursor: pointer;
-	}
-	.toast-close:hover {
-		color: var(--text);
-	}
-	@media (max-width: 900px) {
-		.split {
-			grid-template-columns: minmax(0, 1fr);
-			grid-template-rows: minmax(10rem, 38%) minmax(0, 1fr);
-			overflow-y: auto;
-		}
-		.master-pane,
-		.inspector-pane {
-			min-height: 0;
-		}
-	}
-	@media (max-width: 640px) {
-		.config-tab {
-			padding: 0.65rem;
-		}
-		.form-grid {
-			grid-template-columns: 1fr;
-		}
-		.span-2 {
-			grid-column: auto;
-		}
-		.config-head {
-			gap: 0.5rem;
-		}
+		resize: vertical;
+		outline: none;
+		overflow: auto;
 	}
 </style>
