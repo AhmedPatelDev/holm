@@ -203,6 +203,10 @@ apps:
 
 Leave it blank or omit it to disable the check. An HTTP target is online on any answer below 500. A bare host or IP is pinged, and if ICMP is unavailable (common in containers) Holm tries TCP 80 and 443 before calling it offline. A `docker://` target is online when the container is running and not unhealthy; stopped, missing, or unhealthy containers are offline, and an unmounted Docker socket is reported in the tooltip. A malformed value stops Holm from starting and names the app, like other app fields.
 
+## Dashboard navigation
+
+The top-level tabs are **Bookmarks** and **Portal**; members of the `admins` group also get **Dashboard**. Portal shows **Apps** directly for non-admins. For admins it adds borderless **Apps** / **Services** subtabs, and Services renders apps marked `service: true`. The Dashboard tab holds the admin-only **System Telemetry** strip (CPU, GPU and RAM) at the top of the view. Its **Percentages & Bars** or **Sparklines & Values** presentation and hover-only GB usage details come from Configure → Widgets.
+
 ## Card presentation
 
 Portal **Apps** cards and the admin-only **Services** subtab share a global **Card size** (Small, Medium, Wide) in Configure → Appearance. Services lives inside Portal, alongside Apps, and is visible only to members of the `admins` group; everyone else sees Apps directly. Two independent layers can refine the card size without changing the theme:

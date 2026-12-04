@@ -37,10 +37,12 @@
 	const { apps: catalogApps } = buildAppsFromConfig(siteConfig?.apps);
 
 	const defaultAppIds = catalogApps.filter((a) => a.default !== false).map((a) => a.id);
-	// Services is now an admin-only subtab of Portal, so old `services`
-	// landing prefs resolve to Portal instead of a missing top-level tab.
+	// Services is an admin-only subtab of Portal and Dashboard is admin-only, so
+	// stale landing prefs resolve to Portal instead of a missing top-level tab.
 	function landingPref(value) {
-		return value === 'services' ? 'portal' : value || 'last';
+		if (value === 'services') return 'portal';
+		if (value === 'dashboard' && !adminEnabled) return 'portal';
+		return value || 'last';
 	}
 
 	let { open = $bindable(false) } = $props();
@@ -379,6 +381,7 @@
 	const landingTabs = [
 		{ id: 'bookmarks', label: 'Bookmarks' },
 		{ id: 'portal', label: 'Portal' },
+		...(adminEnabled ? [{ id: 'dashboard', label: 'Dashboard' }] : []),
 		{ id: 'last', label: 'Last Active' }
 	];
 

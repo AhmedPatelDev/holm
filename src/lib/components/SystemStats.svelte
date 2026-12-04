@@ -1,6 +1,7 @@
 <script>
-	// Admin-only host telemetry strip. Polls the admin-gated endpoint only
-	// while the tab is visible, so a hidden dashboard does not keep asking.
+	// Admin-only host telemetry strip, mounted by the Dashboard tab. Polls the
+	// admin-gated endpoint only while the tab is visible, so a hidden dashboard
+	// does not keep asking.
 	import { browser } from '$app/environment';
 	import { prefs } from '$lib/stores/prefs.js';
 

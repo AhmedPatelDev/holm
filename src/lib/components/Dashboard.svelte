@@ -73,22 +73,28 @@
 	);
 
 	// ── Tabs ────────────────────────────────────────────────────────────────
-	// Bookmarks and Portal are the only top-level views. Apps and Services are
-	// admin-only subtabs of Portal. Services used to be a top-level tab, so old
-	// saved choices migrate into the matching Portal subtab.
-	const availableTabs = ['bookmarks', 'portal'];
-	const landingTab = $derived(
-		$prefs.defaultLandingTab === 'services'
-			? 'portal'
-			: availableTabs.includes($prefs.defaultLandingTab)
-				? $prefs.defaultLandingTab
-				: null
+	// Bookmarks and Portal are the top-level views for everyone. Admins also get
+	// Dashboard, which holds host telemetry. Apps and Services are admin-only
+	// subtabs of Portal. Services used to be a top-level tab, so old saved
+	// choices migrate into the matching Portal subtab.
+	const availableTabs = $derived(
+		adminEnabled ? ['bookmarks', 'portal', 'dashboard'] : ['bookmarks', 'portal']
 	);
-	let activeTab = $state('bookmarks');
+	const landingTab = $derived.by(() => {
+		const pref =
+			$prefs.defaultLandingTab === 'services'
+				? 'portal'
+				: $prefs.defaultLandingTab === 'dashboard' && !adminEnabled
+					? 'portal'
+					: $prefs.defaultLandingTab;
+		return availableTabs.includes(pref) ? pref : null;
+	});
+	let activeTab = $state('portal');
 	let portalView = $state('apps');
 
 	function selectTab(tab) {
 		if (!availableTabs.includes(tab)) return;
+		if (tab === 'dashboard' && editMode) exitEditMode();
 		activeTab = tab;
 		prefs.update((p) => ({ ...p, dashboardTab: tab }));
 	}
@@ -105,6 +111,14 @@
 		const nextView = adminEnabled ? 'services' : 'apps';
 		if (untrack(() => portalView) !== nextView) portalView = nextView;
 		prefs.update((p) => (p.dashboardTab === 'services' ? { ...p, dashboardTab: 'portal' } : p));
+	});
+
+	// A saved Dashboard tab belongs to an admin. If the session is no longer an
+	// admin, fall back to Portal and rewrite the stale preference.
+	$effect(() => {
+		if (adminEnabled || $prefs.dashboardTab !== 'dashboard') return;
+		if (untrack(() => activeTab) !== 'portal') activeTab = 'portal';
+		prefs.update((p) => (p.dashboardTab === 'dashboard' ? { ...p, dashboardTab: 'portal' } : p));
 	});
 
 	$effect(() => {
@@ -678,8 +692,8 @@
 	});
 
 	if (browser && $prefs && !$prefs.dashboardTab) {
-		// First visit: start where the spec puts the eye first.
-		prefs.update((p) => (p.dashboardTab ? p : { ...p, dashboardTab: 'bookmarks' }));
+		// First visit: Portal is the primary surface.
+		prefs.update((p) => (p.dashboardTab ? p : { ...p, dashboardTab: 'portal' }));
 	}
 </script>
 
@@ -696,21 +710,16 @@
 			<SearchBar bind:query={searchInput} apps={searchApps} {onSettingsOpen} />
 		{/snippet}
 	</Header>
-	{#if systemStatsEnabled}
-		<div class="system-stats-row">
-			<SystemStats />
-		</div>
-	{/if}
 </div>
 
 <div class="dash-toolbar">
 	<div class="tab-stack">
-		<div class="tab-switcher" role="tablist" aria-label="Dashboard view">
+		<div class="tab-nav" role="tablist" aria-label="Dashboard sections">
 			<button
 				type="button"
 				role="tab"
 				aria-selected={activeTab === 'bookmarks'}
-				class="tab-pill"
+				class="tab-link"
 				class:is-active={activeTab === 'bookmarks'}
 				onclick={() => selectTab('bookmarks')}
 			>Bookmarks</button>
@@ -718,33 +727,44 @@
 				type="button"
 				role="tab"
 				aria-selected={activeTab === 'portal'}
-				class="tab-pill"
+				class="tab-link"
 				class:is-active={activeTab === 'portal'}
 				onclick={() => selectTab('portal')}
 			>Portal</button>
+			{#if adminEnabled}
+				<button
+					type="button"
+					role="tab"
+					aria-selected={activeTab === 'dashboard'}
+					class="tab-link"
+					class:is-active={activeTab === 'dashboard'}
+					onclick={() => selectTab('dashboard')}
+				>Dashboard</button>
+			{/if}
 		</div>
 		{#if activeTab === 'portal' && adminEnabled}
-			<div class="subtab-switcher" role="tablist" aria-label="Portal view">
+			<div class="portal-subtabs" role="tablist" aria-label="Portal view">
 				<button
 					type="button"
 					role="tab"
 					aria-selected={portalView === 'apps'}
-					class="tab-pill"
+					class="subtab-link"
 					class:is-active={portalView === 'apps'}
 					onclick={() => selectPortalView('apps')}
 				>Apps</button>
+				<span class="subtab-slash" aria-hidden="true">/</span>
 				<button
 					type="button"
 					role="tab"
 					aria-selected={portalView === 'services'}
-					class="tab-pill"
+					class="subtab-link"
 					class:is-active={portalView === 'services'}
 					onclick={() => selectPortalView('services')}
 				>Services</button>
 			</div>
 		{/if}
 	</div>
-	{#if customizationEnabled && editMode}
+	{#if customizationEnabled && editMode && activeTab !== 'dashboard'}
 		<button
 			type="button"
 			class="done-btn"
@@ -998,9 +1018,21 @@
 	{:else}
 		{@render appPanel(portalGroups, 'Portal apps', 'No apps are configured for your account.')}
 	{/if}
+{:else if activeTab === 'dashboard' && adminEnabled}
+	<div class="tab-panel dashboard-panel" role="tabpanel" aria-label="Dashboard">
+		{#if systemStatsEnabled}
+			<div class="dashboard-telemetry">
+				<SystemStats />
+			</div>
+		{:else}
+			<div class="empty-state">
+				<p>System telemetry is turned off. Enable it in Configure → Widgets.</p>
+			</div>
+		{/if}
+	</div>
 {/if}
 
-{#if customizationEnabled}
+{#if customizationEnabled && activeTab !== 'dashboard'}
 	{#if editMode}
 		<div class="edit-hint" role="status">
 			Drag cards to reorder · drop on a category to move them · Done or Esc finishes · Configure sets the card size
@@ -1048,8 +1080,9 @@
 />
 
 <style>
-	/* The tab pills sit centred under the clock/search/weather row, with the
-	   edit-mode Done control on the right so leaving edit mode is obvious. */
+	/* Frameless tab navigation sits centred under the clock/search/weather row,
+	   with the edit-mode Done control on the right so leaving edit mode is
+	   obvious. */
 	.dash-toolbar {
 		position: relative;
 		display: flex;
@@ -1059,28 +1092,113 @@
 		margin: 0 auto 1.75rem;
 		min-height: 2rem;
 	}
-	.dash-toolbar .tab-switcher {
-		margin: 0;
-	}
 	.tab-stack {
 		display: flex;
 		flex-direction: column;
 		align-items: center;
-		gap: 0.55rem;
+		gap: 0.35rem;
 	}
-	.subtab-switcher {
+	.tab-nav {
 		display: flex;
+		align-items: center;
 		justify-content: center;
-		gap: 0.15rem;
-		width: fit-content;
-		padding: 0.15rem;
-		border-radius: 9999px;
-		border: 1px solid var(--glass-border);
-		background: color-mix(in srgb, var(--input-bg) 62%, transparent);
+		gap: 1.45rem;
 	}
-	.subtab-switcher .tab-pill {
-		font-size: 0.66rem;
-		padding: 0.28rem 0.85rem;
+	.tab-link {
+		position: relative;
+		appearance: none;
+		border: 0;
+		background: none;
+		color: var(--text);
+		font: inherit;
+		font-size: 0.875rem;
+		font-weight: 500;
+		line-height: 1.2;
+		letter-spacing: 0.01em;
+		padding: 0.1rem 0.08rem 0.62rem;
+		opacity: 0.5;
+		cursor: pointer;
+		transition: opacity 160ms ease, color 160ms ease;
+	}
+	.tab-link:hover {
+		opacity: 0.85;
+	}
+	.tab-link:focus-visible {
+		opacity: 1;
+		outline: 2px solid color-mix(in srgb, var(--accent) 72%, transparent);
+		outline-offset: 4px;
+		border-radius: 2px;
+	}
+	.tab-link.is-active {
+		opacity: 1;
+		color: var(--text);
+	}
+	.tab-link.is-active::after {
+		content: '';
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: 2px;
+		border-radius: 9999px;
+		background: var(--accent);
+		box-shadow: 0 0 8px var(--accent);
+	}
+	.portal-subtabs {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.3rem;
+	}
+	.subtab-link {
+		position: relative;
+		appearance: none;
+		border: 0;
+		background: none;
+		color: var(--text);
+		font: inherit;
+		font-size: 11px;
+		font-weight: 600;
+		line-height: 1.2;
+		letter-spacing: 0.05em;
+		text-transform: uppercase;
+		padding: 0.05rem 0.1rem 0.5rem;
+		opacity: 0.45;
+		cursor: pointer;
+		transition: opacity 150ms ease, color 150ms ease;
+	}
+	.subtab-link:hover {
+		opacity: 0.8;
+	}
+	.subtab-link:focus-visible {
+		opacity: 1;
+		outline: 2px solid color-mix(in srgb, var(--accent) 72%, transparent);
+		outline-offset: 3px;
+		border-radius: 2px;
+	}
+	.subtab-link.is-active {
+		opacity: 1;
+		color: var(--text);
+	}
+	.subtab-link.is-active::after {
+		content: '';
+		position: absolute;
+		left: 50%;
+		bottom: 0;
+		width: 3px;
+		height: 3px;
+		border-radius: 9999px;
+		background: var(--accent);
+		box-shadow: 0 0 6px var(--accent);
+		transform: translateX(-50%);
+	}
+	.subtab-slash {
+		color: var(--text-dim);
+		font-size: 0.68rem;
+		font-weight: 500;
+		line-height: 1;
+		opacity: 0.35;
+		user-select: none;
 	}
 	.done-btn {
 		position: absolute;
@@ -1121,39 +1239,6 @@
 		}
 	}
 
-	/* Centered pill switcher below the header row. */
-	.tab-switcher {
-		display: flex;
-		justify-content: center;
-		gap: 0.25rem;
-		margin: 0 auto 1.75rem;
-		padding: 0.25rem;
-		width: fit-content;
-		border-radius: 9999px;
-		border: 1px solid var(--glass-border);
-		background: var(--input-bg);
-	}
-	.tab-pill {
-		border: none;
-		background: transparent;
-		color: var(--text-dim);
-		font: inherit;
-		font-size: 0.76rem;
-		font-weight: 500;
-		letter-spacing: 0.02em;
-		padding: 0.42rem 1.15rem;
-		border-radius: 9999px;
-		cursor: pointer;
-		transition: background 160ms ease, color 160ms ease;
-	}
-	.tab-pill:hover {
-		color: var(--text);
-	}
-	.tab-pill.is-active {
-		background: var(--surface-card-strong, rgba(255, 255, 255, 0.1));
-		color: var(--text);
-	}
-
 	.dash-error {
 		margin: 0 auto 1rem;
 		max-width: 640px;
@@ -1174,6 +1259,14 @@
 		flex-direction: column;
 		gap: 1.9rem;
 		padding-bottom: 0.5rem;
+	}
+	.dashboard-panel {
+		padding-top: 0.35rem;
+		padding-bottom: 2rem;
+	}
+	.dashboard-telemetry {
+		display: flex;
+		justify-content: center;
 	}
 
 	.category-section {
@@ -1541,16 +1634,6 @@
 	}
 	.inline-health-pending {
 		color: #94a3b8;
-	}
-	.system-stats-row {
-		display: flex;
-		justify-content: center;
-		margin: -1.15rem 0 1.25rem;
-	}
-	@media (max-width: 767px) {
-		.system-stats-row {
-			margin: -0.75rem 0 1rem;
-		}
 	}
 	.dash-sub {
 		font-size: 0.65rem;
