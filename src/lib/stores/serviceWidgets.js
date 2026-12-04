@@ -49,7 +49,10 @@ function createServiceWidgetsStore() {
 	function startPolling({ intervalMs = 60_000 } = {}) {
 		if (!browser) return () => {};
 		if (stopTimer) return stopListeners;
-		load();
+		// Force a fresh read when the Dashboard opens. Otherwise a widget that
+		// was disabled while this tab was closed would linger in the client
+		// cache until the first interval tick.
+		refresh();
 		const timer = setInterval(() => refresh(), intervalMs);
 		const onVisible = () => {
 			if (!document.hidden) refresh();

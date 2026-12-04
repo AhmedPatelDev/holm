@@ -23,7 +23,7 @@
 - Optional particle background (Constellation, Floating Dust, Starfield) powered by tsParticles, tinted from the active theme and persisted per user. An **Interactive** switch lets particles follow the pointer (grab, bubble or repulse) and react to clicks without blocking the dashboard.
 - A Text size slider in Configure → Appearance (85–130%) scales every rem-based size, persisted per user.
 - Native select menus (bookmark Card size and the search engine) follow the active theme instead of the OS light palette.
-- Admin-managed **service widgets** for 24 upstream apps: attach a widget to any Apps or Services card in Configure → Integrations, set its server-side URL, credentials and visible metrics, test the connection, and edit or remove it later. Credentials are encrypted at rest and never reach the browser; cards poll only the selected metric values. See [docs/integrations.md](docs/integrations.md).
+- Admin-managed **service widgets** for 24 allowlisted upstream apps: attach a widget to any Apps or Services item in Configure → Integrations, set its server-side URL, credentials and visible metrics, test the connection, and edit, enable/disable or remove it later. Enabled widgets appear as live tiles on the Dashboard tab. Credentials are encrypted at rest and never reach the browser; the Dashboard polls only the selected metric values. See [docs/integrations.md](docs/integrations.md).
 
 ## Container image
 

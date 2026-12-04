@@ -12,6 +12,7 @@
 	let saving = $state(false);
 	let testing = $state(false);
 	let testingId = $state(null);
+	let togglingId = $state(null);
 	let testStatus = $state(null);
 	let formError = $state('');
 
@@ -67,14 +68,11 @@
 	function suggestedType(appId) {
 		const normalized = String(appId || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 		const aliases = {
-			paperlessngx: 'paperlessngx',
-			paperless: 'paperlessngx',
 			jellyseerr: 'seerr',
 			overseerr: 'seerr',
 			pihole: 'pihole',
 			homeassistant: 'homeassistant',
 			homebox: 'homebox',
-			truenas: 'truenas',
 			uptimekuma: 'uptimekuma',
 			audiobookshelf: 'audiobookshelf',
 			bookorbit: 'bookorbit',
@@ -92,7 +90,9 @@
 			jellyfin: 'jellyfin',
 			immich: 'immich',
 			mealie: 'mealie',
-			calendar: 'calendar'
+			dispatcharr: 'dispatcharr',
+			esphome: 'esphome',
+			minecraft: 'minecraft'
 		};
 		return aliases[normalized] || '';
 	}
@@ -195,6 +195,34 @@
 		}
 	}
 
+	async function toggleWidget(widget, enabled) {
+		if (togglingId) return;
+		togglingId = widget.appId;
+		testStatus = null;
+		try {
+			const res = await fetch(`/api/admin/service-widgets/${encodeURIComponent(widget.appId)}`, {
+				method: 'PATCH',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ enabled })
+			});
+			const data = await res.json().catch(() => ({}));
+			if (!res.ok) throw new Error(data.error || `Update failed (${res.status})`);
+			widgets = widgets.map((entry) =>
+				entry.appId === widget.appId ? { ...entry, enabled } : entry
+			);
+			if (typeof window !== 'undefined') {
+				window.dispatchEvent(new CustomEvent('holm:service-widgets-changed'));
+			}
+		} catch (error) {
+			testStatus = {
+				ok: false,
+				message: `${appFor(widget.appId).name}: ${error.message || 'Could not update widget'}`
+			};
+		} finally {
+			togglingId = null;
+		}
+	}
+
 	async function saveForm(event) {
 		event?.preventDefault();
 		if (!form?.appId || !form?.type) {
@@ -257,7 +285,7 @@
 			<span class="text-[0.6rem] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-surface-input text-content-dim border border-border-card">Admin</span>
 		</div>
 		<p class="text-[0.72rem] text-content-dim mt-1 max-w-2xl leading-relaxed">
-			Show live metrics on Apps and Services cards. Credentials stay on the server, encrypted at rest, and only the selected metric values are sent to the page.
+			Add live metric tiles to the Dashboard tab. Credentials stay on the server, encrypted at rest, and only the selected metric values are sent to the page. Enabled widgets appear automatically on Dashboard.
 		</p>
 	</header>
 
@@ -423,7 +451,7 @@
 		{#if widgets.length === 0}
 			<div class="rounded-xl border border-dashed border-border-card px-4 py-6 text-center">
 				<div class="text-[0.75rem] text-content">No service widgets yet.</div>
-				<div class="text-[0.68rem] text-content-dim mt-1">Attach one to an app or service to show live metrics on its card.</div>
+				<div class="text-[0.68rem] text-content-dim mt-1">Attach one to an app or service to add a live tile to the Dashboard.</div>
 			</div>
 		{:else}
 			<div class="flex flex-col gap-2">
@@ -441,7 +469,20 @@
 							</div>
 							<div class="text-[0.66rem] text-content-dim truncate">{type?.name || widget.type} · {metricExample(widget)}</div>
 						</div>
-						<div class="flex items-center gap-1 shrink-0">
+						<div class="flex items-center gap-1 shrink-0 flex-wrap justify-end">
+							<label
+								class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[0.66rem] text-content-dim border border-border-card cursor-pointer"
+								title="Show this widget on the Dashboard tab"
+							>
+								<input
+									type="checkbox"
+									class="accent-current"
+									checked={widget.enabled !== false}
+									disabled={togglingId === widget.appId}
+									onchange={(event) => toggleWidget(widget, event.currentTarget.checked)}
+								/>
+								<span>On Dashboard</span>
+							</label>
 							<button
 								type="button"
 								class="px-2 py-1 rounded-md text-[0.66rem] text-content-dim bg-transparent border border-border-card cursor-pointer hover:text-content disabled:opacity-40"

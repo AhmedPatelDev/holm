@@ -3,6 +3,7 @@ import {
 	getServiceWidgetRow,
 	isDatabaseEnabled,
 	listServiceWidgetRows,
+	setServiceWidgetEnabledRow,
 	upsertServiceWidgetRow
 } from '../db.js';
 import { decryptBlob, encryptBlob } from '../secrets.js';
@@ -37,6 +38,7 @@ function decodeRow(row) {
 		type: row.widget_type,
 		config,
 		fields: parseFields(row.fields_json),
+		enabled: Number(row.enabled) !== 0,
 		updatedAt: row.updated_at
 	};
 }
@@ -68,15 +70,26 @@ export async function listServiceWidgetsForAdmin() {
 	});
 }
 
-export async function saveServiceWidget(appId, type, config, fields) {
+export async function saveServiceWidget(appId, type, config, fields, enabled) {
 	const definition = getServiceWidgetDefinition(type);
 	if (!definition) throw new Error('Unknown service widget type');
 	const existing = await getServiceWidgetConfig(appId);
 	const merged = mergeWidgetSecrets(definition, config, existing?.config);
 	const clean = validateWidgetConfig(definition, merged);
 	const visible = normalizeVisibleFields(definition, fields);
-	await upsertServiceWidgetRow(appId, type, encryptBlob(aadFor(appId), clean), JSON.stringify(visible));
-	return { appId, type, fields: visible };
+	const nextEnabled = typeof enabled === 'boolean' ? enabled : existing?.enabled !== false;
+	await upsertServiceWidgetRow(
+		appId,
+		type,
+		encryptBlob(aadFor(appId), clean),
+		JSON.stringify(visible),
+		nextEnabled ? 1 : 0
+	);
+	return { appId, type, fields: visible, enabled: nextEnabled };
+}
+
+export async function setServiceWidgetEnabled(appId, enabled) {
+	return setServiceWidgetEnabledRow(appId, enabled);
 }
 
 export async function removeServiceWidget(appId) {

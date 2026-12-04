@@ -84,6 +84,7 @@ async function ensureInit() {
 			    widget_type  TEXT NOT NULL,
 			    config_blob  TEXT NOT NULL DEFAULT '',
 			    fields_json  TEXT NOT NULL DEFAULT '[]',
+			    enabled      INTEGER NOT NULL DEFAULT 1,
 			    updated_at   TEXT NOT NULL DEFAULT (datetime('now'))
 			  );
 
@@ -138,6 +139,13 @@ async function ensureInit() {
 			// The old per-user integrations surface was replaced by admin-owned
 			// service widgets. Drop its table so credentials do not linger.
 			db.run('DROP TABLE IF EXISTS user_integrations');
+
+			// Older service-widget tables did not have an enabled switch. Add it
+			// in place so existing credentials and field choices survive upgrades.
+			const widgetColumns = queryAll('PRAGMA table_info(app_service_widgets)');
+			if (!widgetColumns.some((column) => column.name === 'enabled')) {
+				db.run('ALTER TABLE app_service_widgets ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1');
+			}
 
 			saveToDisk();
 			console.log('[holm] SQLite database initialized (sql.js)');
@@ -227,7 +235,7 @@ export async function getServiceWidgetRow(appId) {
 	await ensureInit();
 	if (!db) return null;
 	return queryOne(
-		'SELECT app_id, widget_type, config_blob, fields_json, updated_at FROM app_service_widgets WHERE app_id = ?',
+		'SELECT app_id, widget_type, config_blob, fields_json, enabled, updated_at FROM app_service_widgets WHERE app_id = ?',
 		[appId]
 	);
 }
@@ -236,24 +244,37 @@ export async function listServiceWidgetRows() {
 	await ensureInit();
 	if (!db) return [];
 	return queryAll(
-		'SELECT app_id, widget_type, config_blob, fields_json, updated_at FROM app_service_widgets ORDER BY app_id COLLATE NOCASE'
+		'SELECT app_id, widget_type, config_blob, fields_json, enabled, updated_at FROM app_service_widgets ORDER BY app_id COLLATE NOCASE'
 	);
 }
 
-export async function upsertServiceWidgetRow(appId, widgetType, configBlob, fieldsJson) {
+export async function upsertServiceWidgetRow(appId, widgetType, configBlob, fieldsJson, enabled = 1) {
 	await ensureInit();
 	if (!db) return;
 	db.run(
-		`INSERT INTO app_service_widgets (app_id, widget_type, config_blob, fields_json, updated_at)
-		 VALUES (?, ?, ?, ?, datetime('now'))
+		`INSERT INTO app_service_widgets (app_id, widget_type, config_blob, fields_json, enabled, updated_at)
+		 VALUES (?, ?, ?, ?, ?, datetime('now'))
 		 ON CONFLICT(app_id) DO UPDATE SET
 		   widget_type = excluded.widget_type,
 		   config_blob = excluded.config_blob,
 		   fields_json = excluded.fields_json,
+		   enabled     = excluded.enabled,
 		   updated_at  = datetime('now')`,
-		[appId, widgetType, configBlob, fieldsJson]
+		[appId, widgetType, configBlob, fieldsJson, enabled ? 1 : 0]
 	);
 	saveToDisk();
+}
+
+export async function setServiceWidgetEnabledRow(appId, enabled) {
+	await ensureInit();
+	if (!db) return false;
+	db.run('UPDATE app_service_widgets SET enabled = ?, updated_at = datetime(\'now\') WHERE app_id = ?', [
+		enabled ? 1 : 0,
+		appId
+	]);
+	const changed = db.getRowsModified() > 0;
+	if (changed) saveToDisk();
+	return changed;
 }
 
 export async function deleteServiceWidgetRow(appId) {

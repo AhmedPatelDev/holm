@@ -340,7 +340,7 @@ privacy:
   groups: ["family"]           # optional: only these groups see it
 ```
 
-Service widgets are not configured in `config.yml`. An admin attaches them per app in **Configure → Integrations**, including the server-side URL and credentials. See [integrations.md](integrations.md).
+Service widgets are not configured in `config.yml`. An admin attaches them per app in **Configure → Integrations**, including the server-side URL and credentials; enabled widgets render as tiles on the Dashboard. See [integrations.md](integrations.md).
 
 ### What's new
 

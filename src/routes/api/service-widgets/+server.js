@@ -16,7 +16,9 @@ export async function GET({ cookies, url, fetch }) {
 			.filter((app) => canSeeApp(app, user) && (admin || app.service !== true))
 			.map((app) => app.id)
 	);
-	const configs = (await listServiceWidgetConfigs()).filter((widget) => visibleApps.has(widget.appId));
+	const configs = (await listServiceWidgetConfigs()).filter(
+		(widget) => widget.enabled !== false && visibleApps.has(widget.appId)
+	);
 	const entries = await Promise.all(
 		configs.map(async (widget) => {
 			const result = await metricsForWidget(widget, fetch);

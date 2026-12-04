@@ -14,12 +14,11 @@ import {
 } from './http.js';
 import {
 	formatBytes,
-	formatClock,
 	formatDuration,
 	formatNumber,
 	formatRate
 } from './format.js';
-import { calendarSummary, parseEvents } from './ical.js';
+import { parseMinecraftAddress, pingMinecraft } from './minecraft.js';
 
 const URL_FIELD = {
 	key: 'url',
@@ -106,31 +105,6 @@ const definitions = {
 		}
 	},
 
-	paperlessngx: {
-		id: 'paperlessngx',
-		name: 'Paperless-ngx',
-		description: 'Inbox and total documents from Paperless-ngx.',
-		fields: [URL_FIELD, { ...KEY_FIELD, help: 'Use either an API token or a username and password.' }, USERNAME_FIELD, PASSWORD_FIELD],
-		metrics: [
-			{ key: 'inbox', label: 'Inbox' },
-			{ key: 'total', label: 'Documents' }
-		],
-		defaultFields: ['inbox', 'total'],
-		async fetch({ config, fetch }) {
-			const base = normalizeBaseUrl(config.url);
-			const auth = config.key
-				? headers(config, { Authorization: `Token ${config.key}` })
-				: headers(config, { Authorization: basicAuth(config.username, config.password) });
-			const stats = await request(fetch, joinUrl(base, '/api/statistics/?format=json'), { headers: auth });
-			return {
-				values: {
-					inbox: json(stats?.documents_inbox),
-					total: json(stats?.documents_total)
-				}
-			};
-		}
-	},
-
 	mealie: {
 		id: 'mealie',
 		name: 'Mealie',
@@ -159,64 +133,6 @@ const definitions = {
 					tags: json(stats?.totalTags)
 				}
 			};
-		}
-	},
-
-	calendar: {
-		id: 'calendar',
-		name: 'Calendar (ICS)',
-		description: 'Next events and the week ahead from a read-only iCalendar feed.',
-		fields: [
-			{ ...URL_FIELD, label: 'ICS URL', placeholder: 'https://calendar.example.com/feed.ics' },
-			USERNAME_FIELD,
-			PASSWORD_FIELD,
-			{ key: 'headers', label: 'Extra headers (JSON)', type: 'textarea', secret: true, placeholder: '{"Authorization":"Bearer …"}' }
-		],
-		metrics: [
-			{ key: 'next', label: 'Next' },
-			{ key: 'today', label: 'Today' },
-			{ key: 'week', label: 'Next 7 days' }
-		],
-		defaultFields: ['next', 'today', 'week'],
-		async fetch({ config, fetch }) {
-			const base = normalizeBaseUrl(config.url);
-			const auth = config.username || config.password
-				? headers(config, { Authorization: basicAuth(config.username, config.password) })
-				: extraHeaders(config);
-			const text = await request(fetch, base, { headers: auth, expect: 'text' });
-			if (!/BEGIN:VCALENDAR/i.test(text)) throw new WidgetError('The URL did not return an iCalendar feed');
-			const now = new Date();
-			const events = parseEvents(text, {
-				windowStart: new Date(now.getTime() - 86400000),
-				windowEnd: new Date(now.getTime() + 14 * 86400000)
-			});
-			const summary = calendarSummary(events, now);
-			let next = 'None';
-			if (summary.next) {
-				const event = summary.next;
-				const tomorrow = new Date(now);
-				tomorrow.setDate(tomorrow.getDate() + 1);
-				const isToday = event.start.toDateString() === now.toDateString();
-				const isTomorrow = event.start.toDateString() === tomorrow.toDateString();
-				const day = isToday
-					? 'Today'
-					: isTomorrow
-						? 'Tomorrow'
-						: event.start.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
-				const when = event.allDay ? day : day === 'Today' ? formatClock(event.start.getTime()) : `${day} ${formatClock(event.start.getTime())}`;
-				next = `${when} · ${event.summary}`;
-			}
-			return { values: { next, today: json(summary.today), week: json(summary.week) } };
-		},
-		async test({ config, fetch }) {
-			const base = normalizeBaseUrl(config.url);
-			const auth = config.username || config.password
-				? headers(config, { Authorization: basicAuth(config.username, config.password) })
-				: extraHeaders(config);
-			const text = await request(fetch, base, { headers: auth, expect: 'text' });
-			if (!/BEGIN:VCALENDAR/i.test(text)) throw new WidgetError('The URL did not return an iCalendar feed');
-			const events = parseEvents(text);
-			return { message: `Calendar feed parsed (${events.length} upcoming event${events.length === 1 ? '' : 's'}).` };
 		}
 	},
 
@@ -542,48 +458,6 @@ const definitions = {
 					region: ip?.region || '—',
 					country: ip?.country || '—',
 					port_forwarded: port?.port == null ? '—' : json(port.port)
-				}
-			};
-		}
-	},
-
-	truenas: {
-		id: 'truenas',
-		name: 'TrueNAS',
-		description: 'Load, uptime, alerts and pool health from TrueNAS.',
-		fields: [
-			URL_FIELD,
-			{ ...KEY_FIELD, help: 'An API key, or leave blank and use a username and password.' },
-			USERNAME_FIELD,
-			PASSWORD_FIELD,
-			{ key: 'enablePools', label: 'Show pool health', type: 'boolean', default: false }
-		],
-		metrics: [
-			{ key: 'load', label: 'Load' },
-			{ key: 'uptime', label: 'Uptime' },
-			{ key: 'alerts', label: 'Alerts' },
-			{ key: 'pools', label: 'Pools' }
-		],
-		defaultFields: ['load', 'uptime', 'alerts'],
-		async fetch({ config, fetch }) {
-			const base = normalizeBaseUrl(config.url);
-			const auth = config.key
-				? headers(config, { Authorization: bearer(config.key) })
-				: headers(config, { Authorization: basicAuth(config.username, config.password) });
-			const call = (path) => request(fetch, joinUrl(base, path), { headers: auth });
-			const [status, alerts, pools] = await Promise.all([
-				call('/api/v2.0/system/info'),
-				call('/api/v2.0/alert/list'),
-				config.enablePools ? call('/api/v2.0/pool') : null
-			]);
-			const pendingAlerts = Array.isArray(alerts) ? alerts.filter((a) => a?.dismissed === false).length : 0;
-			const poolList = Array.isArray(pools) ? pools : [];
-			return {
-				values: {
-					load: Number.isFinite(Number(status?.loadavg?.[0])) ? Number(status.loadavg[0]).toFixed(2) : '—',
-					uptime: formatDuration(status?.uptime_seconds),
-					alerts: json(pendingAlerts),
-					pools: poolList.length ? `${poolList.filter((p) => p?.healthy).length}/${poolList.length}` : '—'
 				}
 			};
 		}
@@ -1052,6 +926,136 @@ const definitions = {
 				labels[result.key] = result.label;
 			}
 			return { values, labels };
+		}
+	},
+
+	dispatcharr: {
+		id: 'dispatcharr',
+		name: 'Dispatcharr',
+		description: 'Channels and active streams from Dispatcharr.',
+		fields: [URL_FIELD, { ...USERNAME_FIELD, required: true }, { ...PASSWORD_FIELD, required: true }],
+		metrics: [
+			{ key: 'channels', label: 'Channels' },
+			{ key: 'streams', label: 'Streams' }
+		],
+		defaultFields: ['channels', 'streams'],
+		async fetch({ config, fetch }) {
+			const base = normalizeBaseUrl(config.url);
+			const login = await request(fetch, joinUrl(base, '/api/accounts/token/'), {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json', ...extraHeaders(config) },
+				body: JSON.stringify({ username: config.username || '', password: config.password || '' })
+			});
+			const token = login?.access;
+			if (!token) throw new WidgetError('Dispatcharr did not return an access token');
+			const auth = headers(config, { Authorization: bearer(token) });
+			const [channels, streams] = await Promise.all([
+				request(fetch, joinUrl(base, '/api/channels/channels/'), { headers: auth }),
+				request(fetch, joinUrl(base, '/proxy/ts/status'), { headers: auth })
+			]);
+			const channelCount = Array.isArray(channels)
+				? channels.length
+				: num(channels?.count ?? channels?.total);
+			const streamCount = streams?.count != null
+				? num(streams.count)
+				: Array.isArray(streams?.channels)
+					? streams.channels.length
+					: 0;
+			return {
+				values: {
+					channels: json(channelCount),
+					streams: json(streamCount)
+				}
+			};
+		}
+	},
+
+	esphome: {
+		id: 'esphome',
+		name: 'ESPHome',
+		description: 'Online and offline devices from an ESPHome dashboard.',
+		fields: [
+			URL_FIELD,
+			USERNAME_FIELD,
+			PASSWORD_FIELD,
+			{ ...KEY_FIELD, label: 'Authentication cookie', help: 'Used instead of a username and password when set.' }
+		],
+		metrics: [
+			{ key: 'online', label: 'Online' },
+			{ key: 'offline', label: 'Offline' },
+			{ key: 'notOnline', label: 'Not online' },
+			{ key: 'unknown', label: 'Unknown' },
+			{ key: 'total', label: 'Total' }
+		],
+		defaultFields: ['online', 'offline', 'notOnline', 'total'],
+		async fetch({ config, fetch }) {
+			const base = normalizeBaseUrl(config.url);
+			const auth = config.username || config.password
+				? headers(config, { Authorization: basicAuth(config.username, config.password) })
+				: config.key
+					? headers(config, { Cookie: `authenticated=${config.key}` })
+					: extraHeaders(config);
+			const devices = await request(fetch, joinUrl(base, '/ping'), { headers: auth });
+			const entries = devices && typeof devices === 'object' && !Array.isArray(devices)
+				? Object.values(devices)
+				: [];
+			const total = entries.length;
+			const online = entries.filter((state) => state === true).length;
+			const offline = entries.filter((state) => state === false).length;
+			const unknown = entries.filter((state) => state === null).length;
+			return {
+				values: {
+					online: json(online),
+					offline: json(offline),
+					notOnline: json(total - online),
+					unknown: json(unknown),
+					total: json(total)
+				}
+			};
+		}
+	},
+
+	minecraft: {
+		id: 'minecraft',
+		name: 'Minecraft',
+		description: 'Server status, players, version and latency from a Minecraft server.',
+		fields: [
+			{
+				key: 'url',
+				label: 'Server address',
+				type: 'text',
+				required: true,
+				placeholder: 'minecraft.example.com:25565',
+				help: 'Host and optional port. Holm pings the server over TCP from the backend.'
+			}
+		],
+		metrics: [
+			{ key: 'status', label: 'Status' },
+			{ key: 'players', label: 'Players' },
+			{ key: 'version', label: 'Version' },
+			{ key: 'latency', label: 'Latency' }
+		],
+		defaultFields: ['status', 'players', 'version', 'latency'],
+		async fetch({ config }) {
+			try {
+				const { host, port } = parseMinecraftAddress(config.url);
+				const data = await pingMinecraft({ host, port });
+				return {
+					values: {
+						status: 'Online',
+						players: data?.players ? `${num(data.players.online)} / ${num(data.players.max)}` : '—',
+						version: data?.version?.name || data?.version || '—',
+						latency: Number.isFinite(Number(data?.latency)) ? `${Math.round(Number(data.latency))} ms` : '—'
+					}
+				};
+			} catch {
+				return { values: { status: 'Offline', players: '—', version: '—', latency: '—' } };
+			}
+		},
+		async test({ config }) {
+			const { host, port } = parseMinecraftAddress(config.url);
+			const data = await pingMinecraft({ host, port });
+			return { message: `Minecraft server is online (${Math.round(Number(data?.latency) || 0)} ms).` };
 		}
 	}
 };

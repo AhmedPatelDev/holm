@@ -2,7 +2,7 @@
 
 > The "why" and "what" — implementation choices push against this doc.
 
-> **Status: a target, not a description of today's build.** Built so far: per-user app tiles on a grid, bookmarks, the launcher with app search and instant answers (maths, units, time zones), onboarding slides, setup guides, the weather pill, and admin-managed service widgets on Apps and Services cards. Not built: the pinned / recently used / most used / all-apps widgets, RSS and other widget configs, and the global custom CSS hook. Service-widget credentials are configured once by the admin, not per user. First-week tips are switched off. Read this for direction; read [configuration.md](configuration.md) and [integrations.md](integrations.md) for what ships.
+> **Status: a target, not a description of today's build.** Built so far: per-user app tiles on a grid, bookmarks, the launcher with app search and instant answers (maths, units, time zones), onboarding slides, setup guides, the weather pill, and admin-managed service-widget tiles on the Dashboard. Not built: the pinned / recently used / most used / all-apps widgets, RSS and other widget configs, and the global custom CSS hook. Service-widget credentials are configured once by the admin, not per user. First-week tips are switched off. Read this for direction; read [configuration.md](configuration.md) and [integrations.md](integrations.md) for what ships.
 
 ## Premise
 
@@ -43,7 +43,7 @@ A user's surface is a grid of widgets they arrange by drag and resize. **There a
 ### Built-in non-app widgets
 
 - **Bookmarks** — user's external links, picked from a built-in default list (YouTube, Reddit, GitHub, etc.) or custom URLs.
-- **Service widgets** — live metrics on app cards, from [the supported widgets](integrations.md). The admin configures the upstream URL, credentials and visible fields once; users see only the selected metrics.
+- **Service widgets** — live metric tiles on the admin Dashboard, from [the supported widgets](integrations.md). The admin configures the upstream URL, credentials and visible fields once; the page sees only the selected metrics.
 
 Bookmarks and apps stay separate widget types. Mixing them ("recently used" across both) sounds tempting but quickly produces weird rows.
 

@@ -16,7 +16,8 @@ import {
 	REDACTED
 } from '../src/lib/server/serviceWidgets/registry.js';
 import { normalizeBaseUrl, parseExtraHeaders, WidgetError } from '../src/lib/server/serviceWidgets/http.js';
-import { calendarSummary, parseEvents } from '../src/lib/server/serviceWidgets/ical.js';
+import { parseMinecraftAddress, pingMinecraft } from '../src/lib/server/serviceWidgets/minecraft.js';
+import net from 'node:net';
 
 test('every widget type has unique client-safe metadata', () => {
 	const types = listServiceWidgetTypes();
@@ -30,6 +31,69 @@ test('every widget type has unique client-safe metadata', () => {
 		assert.ok(type.defaultFields.length, `${type.id} has default fields`);
 		for (const field of type.fields) assert.equal(typeof field.key, 'string');
 		assert.equal(type.fetch, undefined, 'fetch functions do not leave the server');
+	}
+});
+
+test('registry only contains allowlisted native Homepage widgets', () => {
+	const allowed = new Set([
+		'aiostreams',
+		'aria2c',
+		'atvloadly',
+		'audiobookshelf',
+		'authelia',
+		'backrest',
+		'bazarr',
+		'bookorbit',
+		'caddy',
+		'cantinarr',
+		'collabora',
+		'dawarich',
+		'dispatcharr',
+		'dozzle',
+		'eclipse-mosquitto',
+		'esphome',
+		'fail2ban',
+		'gluetun',
+		'holm',
+		'homeassistant',
+		'homebox',
+		'immich',
+		'jellyfin',
+		'lldap',
+		'matterserver',
+		'mealie',
+		'metube',
+		'minecraft',
+		'muxarr',
+		'nexpaper',
+		'ollama',
+		'ovumcy',
+		'pihole',
+		'pingvinshare',
+		'portainer',
+		'prowlarr',
+		'qbittorrent',
+		'radarr',
+		'sabnzbd',
+		'seafile',
+		'seerr',
+		'sonarr',
+		'subgen',
+		'tdarr',
+		'traccar',
+		'uptime-kuma',
+		'uptimekuma',
+		'vaultwarden',
+		'ytzero',
+		'yuvomi',
+		'zigbee2mqtt',
+		'zilean'
+	]);
+	for (const id of Object.keys(definitions)) {
+		assert.ok(allowed.has(id), `${id} is not on the service widget allowlist`);
+	}
+	for (const removed of ['calendar', 'paperlessngx', 'truenas']) {
+		assert.equal(definitions[removed], undefined, `${removed} must not be registered`);
 	}
 });
 
@@ -198,59 +262,109 @@ test('qBittorrent can authenticate with an API key without logging in', async ()
 });
 
 test('a widget test reports a useful metric count', async () => {
-	const definition = getServiceWidgetDefinition('paperlessngx');
+	const definition = getServiceWidgetDefinition('bazarr');
 	const fetch = async () => ({
 		ok: true,
 		status: 200,
-		text: async () => JSON.stringify({ documents_inbox: 4, documents_total: 120 })
+		text: async () => JSON.stringify({ total: 4 })
 	});
-	const result = await testServiceWidget(definition, { url: 'https://paperless.example.com', key: 'x' }, fetch);
+	const result = await testServiceWidget(definition, { url: 'https://bazarr.example.com', key: 'x' }, fetch);
 	assert.match(result.message, /2 metrics/);
 });
 
-test('iCalendar events parse all-day, timed and recurring entries', () => {
-	const ics = [
-		'BEGIN:VCALENDAR',
-		'BEGIN:VEVENT',
-		'DTSTART;VALUE=DATE:20261204',
-		'SUMMARY:All day\\, with comma',
-		'END:VEVENT',
-		'BEGIN:VEVENT',
-		'DTSTART:20261204T100000Z',
-		'DTEND:20261204T103000Z',
-		'SUMMARY:Standup',
-		'LOCATION:Room 1',
-		'END:VEVENT',
-		'BEGIN:VEVENT',
-		'DTSTART:20261204T120000Z',
-		'DURATION:PT30M',
-		'SUMMARY:Daily',
-		'RRULE:FREQ=DAILY;COUNT=3',
-		'END:VEVENT',
-		'END:VCALENDAR'
-	].join('\r\n');
-	const events = parseEvents(ics, {
-		windowStart: new Date('2026-12-04T00:00:00Z'),
-		windowEnd: new Date('2026-12-10T00:00:00Z')
+test('Dispatcharr logs in, then reads channels and active streams', async () => {
+	const calls = [];
+	const fetch = async (url, options) => {
+		calls.push({ url, options });
+		if (url.endsWith('/api/accounts/token/')) {
+			return { ok: true, status: 200, text: async () => JSON.stringify({ access: 'token-1' }) };
+		}
+		if (url.endsWith('/api/channels/channels/')) {
+			return { ok: true, status: 200, text: async () => JSON.stringify([{}, {}, {}]) };
+		}
+		return { ok: true, status: 200, text: async () => JSON.stringify({ count: 2, channels: [] }) };
+	};
+	const result = await getServiceWidgetDefinition('dispatcharr').fetch({
+		config: { url: 'http://dispatcharr:9191', username: 'admin', password: 'secret' },
+		fetch
 	});
-	const standup = events.find((event) => event.summary === 'Standup');
-	assert.equal(standup.start.toISOString(), '2026-12-04T10:00:00.000Z');
-	assert.equal(standup.end.toISOString(), '2026-12-04T10:30:00.000Z');
-	assert.equal(standup.location, 'Room 1');
-	assert.ok(events.some((event) => event.allDay && event.summary === 'All day, with comma'));
-	assert.equal(events.filter((event) => event.summary === 'Daily').length, 3);
+	assert.equal(result.values.channels, '3');
+	assert.equal(result.values.streams, '2');
+	assert.equal(calls[0].url, 'http://dispatcharr:9191/api/accounts/token/');
+	assert.equal(calls[1].options.headers.Authorization, 'Bearer token-1');
 });
 
-test('calendar summary counts today, the next week and the next event', () => {
-	const now = new Date('2026-12-04T09:00:00Z');
-	const events = [
-		{ start: new Date('2026-12-04T10:00:00Z'), end: new Date('2026-12-04T11:00:00Z') },
-		{ start: new Date('2026-12-05T10:00:00Z'), end: new Date('2026-12-05T11:00:00Z') },
-		{ start: new Date('2026-12-20T10:00:00Z'), end: new Date('2026-12-20T11:00:00Z') },
-		{ start: new Date('2026-12-03T10:00:00Z'), end: new Date('2026-12-03T11:00:00Z') }
-	];
-	const summary = calendarSummary(events, now);
-	assert.equal(summary.next, events[0]);
-	assert.equal(summary.today, 1);
-	assert.equal(summary.week, 2);
+test('ESPHome counts online, offline and unknown devices', async () => {
+	const calls = [];
+	const fetch = async (url, options) => {
+		calls.push({ url, options });
+		return {
+			ok: true,
+			status: 200,
+			text: async () => JSON.stringify({ kitchen: true, garage: false, attic: null, porch: true })
+		};
+	};
+	const result = await getServiceWidgetDefinition('esphome').fetch({
+		config: { url: 'http://esphome:6052', username: 'u', password: 'p' },
+		fetch
+	});
+	assert.equal(result.values.online, '2');
+	assert.equal(result.values.offline, '1');
+	assert.equal(result.values.notOnline, '2');
+	assert.equal(result.values.unknown, '1');
+	assert.equal(result.values.total, '4');
+	assert.equal(calls[0].url, 'http://esphome:6052/ping');
+	assert.match(calls[0].options.headers.Authorization, /^Basic /);
 });
+
+test('Minecraft addresses accept hosts, ports and protocols', () => {
+	assert.deepEqual(parseMinecraftAddress('minecraft.example.com'), {
+		host: 'minecraft.example.com',
+		port: 25565
+	});
+	assert.deepEqual(parseMinecraftAddress('minecraft.example.com:25566'), {
+		host: 'minecraft.example.com',
+		port: 25566
+	});
+	assert.deepEqual(parseMinecraftAddress('http://minecraft.example.com:25567'), {
+		host: 'minecraft.example.com',
+		port: 25567
+	});
+	assert.throws(() => parseMinecraftAddress(''), /required/);
+	assert.throws(() => parseMinecraftAddress('minecraft.example.com:99999'), /between 1 and 65535/);
+});
+
+test('Minecraft server list ping reads the status response', async () => {
+	const server = net.createServer((socket) => {
+		socket.once('data', () => {
+			const json = JSON.stringify({
+				version: { name: '1.21' },
+				players: { online: 2, max: 20 }
+			});
+			const body = Buffer.concat([varInt(0), varInt(Buffer.byteLength(json)), Buffer.from(json)]);
+			socket.write(Buffer.concat([varInt(body.length), body]));
+		});
+	});
+	await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+	const { port } = server.address();
+	try {
+		const data = await pingMinecraft({ host: '127.0.0.1', port, timeoutMs: 2000 });
+		assert.equal(data.version.name, '1.21');
+		assert.equal(data.players.online, 2);
+		assert.equal(typeof data.latency, 'number');
+	} finally {
+		await new Promise((resolve) => server.close(resolve));
+	}
+});
+
+function varInt(value) {
+	let remaining = Number(value) >>> 0;
+	const bytes = [];
+	do {
+		let byte = remaining & 0x7f;
+		remaining >>>= 7;
+		if (remaining !== 0) byte |= 0x80;
+		bytes.push(byte);
+	} while (remaining !== 0);
+	return Buffer.from(bytes);
+}

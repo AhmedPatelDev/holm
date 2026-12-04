@@ -45,10 +45,3 @@ export function formatDuration(seconds) {
 	const h = Math.floor((n % 86400) / 3600);
 	return h ? `${d}d ${h}h` : `${d}d`;
 }
-
-export function formatClock(ms) {
-	return new Intl.DateTimeFormat('en-US', {
-		hour: 'numeric',
-		minute: '2-digit'
-	}).format(new Date(ms));
-}

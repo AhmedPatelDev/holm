@@ -13,7 +13,7 @@
 	let dragOverId = $state(null);
 
 	function beginDrag(event, widget) {
-		if (!editing) return;
+		if (!editing || widget.locked) return;
 		draggedId = widget.id;
 		dragOverId = null;
 		if (event.dataTransfer) {
@@ -23,14 +23,14 @@
 	}
 
 	function dragOver(event, widget) {
-		if (!editing || !draggedId || draggedId === widget.id) return;
+		if (!editing || widget.locked || !draggedId || draggedId === widget.id) return;
 		event.preventDefault();
 		if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
 		dragOverId = widget.id;
 	}
 
 	function drop(event, widget) {
-		if (!editing) return;
+		if (!editing || widget.locked) return;
 		event.preventDefault();
 		const from = draggedId;
 		draggedId = null;
@@ -52,7 +52,7 @@
 			class:is-dragging={draggedId === widget.id}
 			class:is-drop-target={dragOverId === widget.id}
 			role="listitem"
-			draggable={editing}
+			draggable={editing && !widget.locked}
 			ondragstart={(event) => beginDrag(event, widget)}
 			ondragend={endDrag}
 			ondragover={(event) => dragOver(event, widget)}
@@ -64,7 +64,7 @@
 					description={widget.description}
 					span={widget.span}
 					variant={widget.variant || 'card'}
-					{editing}
+					editing={editing && !widget.locked}
 					canMoveUp={index > 0}
 					canMoveDown={index < widgets.length - 1}
 					onmove={(direction) => onmove(widget.id, direction)}

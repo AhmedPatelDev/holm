@@ -12,6 +12,7 @@
 	import SetupGuideModal from '$lib/components/SetupGuideModal.svelte';
 	import BookmarkEditor from '$lib/components/BookmarkEditor.svelte';
 	import DashboardGrid from '$lib/dashboard/widgets/DashboardGrid.svelte';
+	import ServiceWidgetTile from '$lib/dashboard/widgets/ServiceWidgetTile.svelte';
 	import {
 		enabledDashboardWidgets,
 		moveDashboardWidget,
@@ -179,7 +180,36 @@
 	);
 	const iconStyle = $derived($prefs.iconStyle || 'colored');
 	const openInNewTab = $derived($prefs.openInNewTab ?? false);
-	const activeDashboardWidgets = $derived(enabledDashboardWidgets($prefs.dashboardWidgets));
+	const serviceDashboardWidgets = $derived.by(() => {
+		if (!adminEnabled) return [];
+		const appsById = new Map(builtApps.apps.map((app) => [app.id, app]));
+		return Object.keys($serviceWidgets.widgets || {})
+			.map((appId) => {
+				const app = appsById.get(appId);
+				if (!app) return null;
+				return {
+					id: `service-widget-${appId}`,
+					title: app.name,
+					description: 'Live service metrics',
+					defaultSpan: 4,
+					span: 4,
+					component: ServiceWidgetTile,
+					variant: 'card',
+					locked: true,
+					config: {
+						appId,
+						appName: app.name,
+						appIcon: app.icon,
+						iconStyle: app.iconStyle
+					}
+				};
+			})
+			.filter(Boolean);
+	});
+	const activeDashboardWidgets = $derived([
+		...enabledDashboardWidgets($prefs.dashboardWidgets),
+		...serviceDashboardWidgets
+	]);
 	// The telemetry widget unmounts when Portal is selected. Keep its last
 	// reading and rolling sparkline history above the widget mount so Dashboard
 	// returns intact. The context is also available to future widget modules.
@@ -664,32 +694,20 @@
 		return 'OFFLINE';
 	}
 
-	// Service widget metrics are compact by design. Each card size gets a
-	// different share so adding a widget never turns a small tile into a wall.
-	const METRIC_LIMITS = { compact: 1, module: 2, medium: 3, wide: 4 };
-	function metricsForSize(metrics, size) {
-		return (metrics || []).slice(0, METRIC_LIMITS[size] || 4);
-	}
-
-	function serviceCardLabel(app, metrics) {
-		const base = healthLabel(app, health[app.id]);
-		if (!metrics.length) return base;
-		return `${base}. ${metrics.map((metric) => `${metric.label}: ${metric.value}`).join(', ')}`;
-	}
-
 	// ── Search ──────────────────────────────────────────────────────────────
 	let searchInput = $state('');
 
 	// Existing custom bookmarks lived in prefs; move them into SQLite once so
 	// nobody loses the links they added before this layout.
 	let migrationStarted = false;
-	let stopServiceWidgetPolling = null;
-	onMount(() => {
-		stopServiceWidgetPolling = serviceWidgets.startPolling();
-		return () => {
-			stopServiceWidgetPolling?.();
-			stopServiceWidgetPolling = null;
-		};
+
+	// Dashboard is the only surface that renders service widgets now. Poll
+	// while it is open (and for admins only), then stop when another tab takes
+	// over so the portal stays a static launch pad.
+	$effect(() => {
+		if (!browser || !adminEnabled || activeTab !== 'dashboard') return;
+		const stop = serviceWidgets.startPolling();
+		return () => stop?.();
 	});
 
 	onMount(() => {
@@ -892,7 +910,6 @@
 							{@const size = portalSizeOf(app, group.name)}
 							{@const healthEntry = healthLine(app, health[app.id], healthNow)}
 							{@const ping = pingState(app)}
-							{@const serviceMetrics = metricsForSize($serviceWidgets.widgets[app.id]?.metrics, size)}
 							<div
 								class="card-wrap span-{size}"
 								role="group"
@@ -914,7 +931,7 @@
 									target={editMode ? undefined : openInNewTab ? '_blank' : undefined}
 									rel={editMode ? undefined : openInNewTab ? 'noopener noreferrer' : undefined}
 									title={healthEntry ? undefined : app.name}
-									aria-label={serviceCardLabel(app, serviceMetrics)}
+									aria-label={healthLabel(app, health[app.id])}
 									onclick={(e) => onPortalClick(e, app)}
 									oncontextmenu={editMode ? undefined : (e) => showContext(app, e)}
 								>
@@ -928,16 +945,6 @@
 										<span class="dash-title">{app.name}</span>
 										{#if size !== 'compact'}
 											<span class="dash-sub" class:is-description={!!app.description}>{app.description || app.subtitle || urlHost(app.url)}</span>
-										{/if}
-										{#if !editMode && serviceMetrics.length}
-											<span class="dash-metrics" aria-label="Live service metrics">
-												{#each serviceMetrics as metric (metric.key)}
-													<span class="dash-metric" title={`${metric.label}: ${metric.value}`}>
-														<span class="dash-metric-label">{metric.label}</span>
-														<span class="dash-metric-value">{metric.value}</span>
-													</span>
-												{/each}
-											</span>
 										{/if}
 									</span>
 									{#if ping && !editMode}
@@ -1126,13 +1133,13 @@
 			/>
 		{:else}
 			<div class="empty-state">
-				<p>No dashboard widgets are turned on. Enable one in Configure → Widgets.</p>
+				<p>No dashboard widgets are turned on. Enable one in Configure → Widgets, or attach a service widget in Configure → Integrations.</p>
 			</div>
 		{/if}
 	</div>
 	{#if dashboardEdit}
 		<div class="edit-hint" role="status">
-			Drag widgets to reorder · choose a width · Configure → Widgets turns widgets on and off · Done or Esc finishes
+			Drag widgets to reorder · choose a width · Configure → Widgets and Integrations manage widgets · Done or Esc finishes
 		</div>
 	{/if}
 {/if}
@@ -1787,61 +1794,6 @@
 	.dash-card.card-wide .dash-title {
 		font-size: 0.83rem;
 	}
-	/* Live service metrics sit under the title/description. They are compact
-	   and quiet so a metric never competes with the app name or health dot. */
-	.dash-metrics {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.1rem 0.5rem;
-		min-width: 0;
-		margin-top: 0.05rem;
-	}
-	.dash-metric {
-		display: inline-flex;
-		align-items: baseline;
-		gap: 0.18rem;
-		min-width: 0;
-		max-width: 100%;
-		white-space: nowrap;
-	}
-	.dash-metric-label {
-		font-family: var(--font-mono, ui-monospace, monospace);
-		font-size: 0.5rem;
-		line-height: 1.15;
-		letter-spacing: 0.05em;
-		text-transform: uppercase;
-		color: var(--text-dim);
-		opacity: 0.82;
-	}
-	.dash-metric-value {
-		min-width: 0;
-		max-width: 9.5rem;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		font-family: var(--font-mono, ui-monospace, monospace);
-		font-size: 0.6rem;
-		font-weight: 600;
-		line-height: 1.15;
-		color: var(--text);
-	}
-	.dash-card.card-compact .dash-metrics,
-	.dash-card.card-module .dash-metrics {
-		justify-content: center;
-		width: 100%;
-		gap: 0.05rem 0.4rem;
-	}
-	.dash-card.card-compact .dash-metric,
-	.dash-card.card-module .dash-metric {
-		justify-content: center;
-		max-width: 100%;
-	}
-	.dash-card.card-compact .dash-metric-label {
-		font-size: 0.46rem;
-	}
-	.dash-card.card-wide .dash-metric-value {
-		max-width: 11rem;
-	}
-
 	.health-dot {
 		position: absolute;
 		top: -2px;
