@@ -249,13 +249,44 @@ test('parseCaddyErrors extracts line numbers and warnings from JSON and text res
 test('parseAdminEndpoint accepts TCP URLs and Unix sockets, rejects invalid schemes', () => {
 	const tcp = parseAdminEndpoint('http://host.docker.internal:2019');
 	assert.equal(tcp.kind, 'http');
-	assert.equal(tcp.origin, 'http://host.docker.internal:2019');
+	assert.equal(tcp.origin, 'http://0.0.0.0:2019');
+	assert.deepEqual(tcp.origins, [
+		'http://0.0.0.0:2019',
+		'http://host.docker.internal:2019',
+		'http://localhost:2019'
+	]);
+
+	const local = parseAdminEndpoint('http://127.0.0.1:2019');
+	assert.equal(local.origin, 'http://127.0.0.1:2019');
 
 	const unix = parseAdminEndpoint('unix:///run/caddy/admin.sock');
 	assert.equal(unix.kind, 'unix');
 	assert.equal(unix.socketPath, '/run/caddy/admin.sock');
 
 	assert.throws(() => parseAdminEndpoint('ftp://caddy:2019'), /Unsupported Caddy endpoint scheme/);
+});
+
+test('Admin API client falls back cleanly when Caddy rejects an Origin with 403', async () => {
+	const seenOrigins = [];
+	const server = http.createServer((req, res) => {
+		seenOrigins.push(req.headers.origin);
+		if (req.headers.origin !== `http://0.0.0.0:${server.address().port}`) {
+			res.writeHead(403, { 'content-type': 'text/plain' });
+			res.end(`client is not allowed to access from origin '${req.headers.origin}'`);
+			return;
+		}
+		res.writeHead(200, { 'content-type': 'application/json' });
+		res.end(JSON.stringify({ apps: {} }));
+	});
+	await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+	const { port } = server.address();
+	try {
+		const res = await caddyTestConnection(`http://127.0.0.1:${port}`);
+		assert.equal(res.ok, true);
+		assert.equal(seenOrigins.at(-1), `http://0.0.0.0:${port}`);
+	} finally {
+		await new Promise((resolve) => server.close(resolve));
+	}
 });
 
 test('Admin API client sends proper headers to /config/, /adapt, and /load', async () => {

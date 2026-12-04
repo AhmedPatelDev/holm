@@ -38,7 +38,13 @@ export function parseAdminEndpoint(rawUrl) {
 				code: 'INVALID_ENDPOINT'
 			});
 		}
-		return { kind: 'unix', socketPath, origin: 'http://localhost', display: `unix://${socketPath}` };
+		return {
+			kind: 'unix',
+			socketPath,
+			origin: 'http://localhost',
+			origins: ['http://localhost'],
+			display: `unix://${socketPath}`
+		};
 	}
 
 	let parsed;
@@ -59,11 +65,25 @@ export function parseAdminEndpoint(rawUrl) {
 	}
 
 	const basePath = parsed.pathname.replace(/\/+$/, '');
+	const host = parsed.hostname.toLowerCase();
+	const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+	const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+	// Caddy's `admin 0.0.0.0:2019` binds to the wildcard address and accepts
+	// `Origin: http://0.0.0.0:2019` (just like caddy-ui), whereas a Docker DNS
+	// hostname like `http://caddy:2019` is rejected with 403 unless listed in
+	// `origins`. Keep fallback candidates for custom origin configs.
+	const wildcardOrigin = `${parsed.protocol}//0.0.0.0:${port}`;
+	const localhostOrigin = `${parsed.protocol}//localhost:${port}`;
+	const origins = isLoopback
+		? [parsed.origin, localhostOrigin, wildcardOrigin]
+		: [wildcardOrigin, parsed.origin, localhostOrigin];
+
 	return {
 		kind: 'http',
 		url: parsed,
 		basePath,
-		origin: parsed.origin,
+		origin: origins[0],
+		origins: [...new Set(origins)],
 		display: parsed.origin + basePath
 	};
 }
@@ -172,22 +192,44 @@ function formatTransportError(err, endpoint) {
 	);
 }
 
+function isOriginRejected(res) {
+	return res.status === 403 && /not allowed to access from origin/i.test(res.text || '');
+}
+
 // Caddy restarts its admin listener on config loads and closes idle keep-alive
 // connections. Retry once on ECONNRESET for read-only calls (GET /config/, POST /adapt).
+// On a 403 origin rejection (which aborts before Caddy processes the request),
+// try the remaining candidate Origin headers (wildcard / endpoint / localhost).
 async function requestCaddy(adminUrl, requestOptions, { idempotent = false } = {}) {
 	const endpoint = parseAdminEndpoint(adminUrl);
-	try {
-		return await sendOnce(endpoint, requestOptions);
-	} catch (err) {
-		if (idempotent && (err?.code === 'ECONNRESET' || err?.code === 'EPIPE')) {
-			try {
-				return await sendOnce(endpoint, requestOptions);
-			} catch (retryErr) {
-				throw formatTransportError(retryErr, endpoint);
+	const originCandidates = endpoint.origins || [endpoint.origin];
+	let lastResponse = null;
+
+	for (let i = 0; i < originCandidates.length; i += 1) {
+		const options = {
+			...requestOptions,
+			headers: {
+				Origin: originCandidates[i],
+				...(requestOptions.headers || {})
+			}
+		};
+		try {
+			lastResponse = await sendOnce(endpoint, options);
+		} catch (err) {
+			if (idempotent && (err?.code === 'ECONNRESET' || err?.code === 'EPIPE')) {
+				try {
+					lastResponse = await sendOnce(endpoint, options);
+				} catch (retryErr) {
+					throw formatTransportError(retryErr, endpoint);
+				}
+			} else {
+				throw formatTransportError(err, endpoint);
 			}
 		}
-		throw formatTransportError(err, endpoint);
+		if (!isOriginRejected(lastResponse)) return lastResponse;
 	}
+
+	return lastResponse;
 }
 
 /**
