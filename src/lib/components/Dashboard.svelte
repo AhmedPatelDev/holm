@@ -14,11 +14,13 @@
 	import DashboardGrid from '$lib/dashboard/widgets/DashboardGrid.svelte';
 	import ServiceWidgetTile from '$lib/dashboard/widgets/ServiceWidgetTile.svelte';
 	import {
+		DASHBOARD_WIDGETS,
 		enabledDashboardWidgets,
 		moveDashboardWidget,
 		moveDashboardWidgetBefore,
 		setDashboardWidgetSpan
 	} from '$lib/dashboard/widgets/registry.js';
+	import { SERVICE_WIDGET_ID_PREFIX } from '$lib/dashboard/widgets/layout.js';
 	import { createTelemetryHistory } from '$lib/telemetryHistory.js';
 	import { recordOpen } from '$lib/launcher/frecency.js';
 	import { healthLine, healthLabel } from '$lib/health.js';
@@ -120,21 +122,36 @@
 	function arrangeDashboardWidget(id, direction) {
 		prefs.update((p) => ({
 			...p,
-			dashboardWidgets: moveDashboardWidget(p.dashboardWidgets, id, direction)
+			dashboardWidgets: moveDashboardWidget(
+				p.dashboardWidgets,
+				id,
+				direction,
+				dashboardWidgetDefinitions
+			)
 		}));
 	}
 
 	function reorderDashboardWidget(fromId, toId) {
 		prefs.update((p) => ({
 			...p,
-			dashboardWidgets: moveDashboardWidgetBefore(p.dashboardWidgets, fromId, toId)
+			dashboardWidgets: moveDashboardWidgetBefore(
+				p.dashboardWidgets,
+				fromId,
+				toId,
+				dashboardWidgetDefinitions
+			)
 		}));
 	}
 
 	function resizeDashboardWidget(id, span) {
 		prefs.update((p) => ({
 			...p,
-			dashboardWidgets: setDashboardWidgetSpan(p.dashboardWidgets, id, span)
+			dashboardWidgets: setDashboardWidgetSpan(
+				p.dashboardWidgets,
+				id,
+				span,
+				dashboardWidgetDefinitions
+			)
 		}));
 	}
 
@@ -180,31 +197,50 @@
 	);
 	const iconStyle = $derived($prefs.iconStyle || 'colored');
 	const openInNewTab = $derived($prefs.openInNewTab ?? false);
-	const serviceDashboardWidgets = $derived.by(() => {
+	const serviceWidgetDefinitions = $derived.by(() => {
 		if (!adminEnabled) return [];
-		return Object.entries($serviceWidgets.widgets || {})
-			.map(([widgetId, widget]) => ({
-				id: `service-widget-${widgetId}`,
-				title: widget.label || 'Service widget',
+		return Object.entries($serviceWidgets.widgets || {}).map(([widgetId, widget]) => {
+			const label = widget.label || 'Service widget';
+			return {
+				id: `${SERVICE_WIDGET_ID_PREFIX}${widgetId}`,
+				title: label,
 				description: 'Live service metrics',
 				defaultSpan: 4,
-				span: 4,
+				defaultEnabled: true,
 				component: ServiceWidgetTile,
 				variant: 'card',
-				locked: true,
-				config: {
+				defaultConfig: {
 					widgetId,
-					label: widget.label || 'Service widget',
+					label,
 					icon: resolveIcon(widget.icon),
 					iconStyle: 'colored'
-				}
-			}))
-			.sort((a, b) => a.title.localeCompare(b.title));
+				},
+				icon: widget.icon
+			};
+		});
 	});
-	const activeDashboardWidgets = $derived([
-		...enabledDashboardWidgets($prefs.dashboardWidgets),
-		...serviceDashboardWidgets
+	// Service widgets join the same ordered layout as registry widgets, so the
+	// Dashboard can drag, reorder and resize them and persist the result.
+	const dashboardWidgetDefinitions = $derived([
+		...DASHBOARD_WIDGETS,
+		...serviceWidgetDefinitions
 	]);
+	const serviceWidgetsById = $derived(
+		new Map(serviceWidgetDefinitions.map((definition) => [definition.id, definition]))
+	);
+	const activeDashboardWidgets = $derived(
+		enabledDashboardWidgets($prefs.dashboardWidgets, dashboardWidgetDefinitions).map((widget) => {
+			const definition = serviceWidgetsById.get(widget.id);
+			if (!definition) return widget;
+			// Labels and icons can change in Integrations. Always render the
+			// current definition instead of an older config saved with the layout.
+			return {
+				...widget,
+				title: definition.title,
+				config: definition.defaultConfig
+			};
+		})
+	);
 	// The telemetry widget unmounts when Portal is selected. Keep its last
 	// reading and rolling sparkline history above the widget mount so Dashboard
 	// returns intact. The context is also available to future widget modules.
@@ -1128,7 +1164,7 @@
 			/>
 		{:else}
 			<div class="empty-state">
-				<p>No dashboard widgets are turned on. Enable one in Configure → Widgets, or attach a service widget in Configure → Integrations.</p>
+				<p>No dashboard widgets are turned on. Enable one in Configure → Widgets, or add a service widget in Configure → Integrations.</p>
 			</div>
 		{/if}
 	</div>

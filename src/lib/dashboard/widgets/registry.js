@@ -47,26 +47,26 @@ export function getDashboardWidget(id) {
 	return DASHBOARD_WIDGETS.find((widget) => widget.id === id) || null;
 }
 
-export function resolveDashboardWidgets(saved) {
-	return resolveLayout(saved, DASHBOARD_WIDGETS);
+export function resolveDashboardWidgets(saved, definitions = DASHBOARD_WIDGETS) {
+	return resolveLayout(saved, definitions);
 }
 
-export function enabledDashboardWidgets(saved) {
-	return enabledLayout(saved, DASHBOARD_WIDGETS);
+export function enabledDashboardWidgets(saved, definitions = DASHBOARD_WIDGETS) {
+	return enabledLayout(saved, definitions);
 }
 
-export function setDashboardWidgetEnabled(saved, id, enabled) {
-	return setWidgetEnabled(saved, id, enabled, DASHBOARD_WIDGETS);
+export function setDashboardWidgetEnabled(saved, id, enabled, definitions = DASHBOARD_WIDGETS) {
+	return setWidgetEnabled(saved, id, enabled, definitions);
 }
 
-export function setDashboardWidgetSpan(saved, id, span) {
-	return setWidgetSpan(saved, id, span, DASHBOARD_WIDGETS);
+export function setDashboardWidgetSpan(saved, id, span, definitions = DASHBOARD_WIDGETS) {
+	return setWidgetSpan(saved, id, span, definitions);
 }
 
-export function moveDashboardWidget(saved, id, direction) {
-	return moveWidget(saved, id, direction, DASHBOARD_WIDGETS);
+export function moveDashboardWidget(saved, id, direction, definitions = DASHBOARD_WIDGETS) {
+	return moveWidget(saved, id, direction, definitions);
 }
 
-export function moveDashboardWidgetBefore(saved, fromId, toId) {
-	return moveWidgetBefore(saved, fromId, toId, DASHBOARD_WIDGETS);
+export function moveDashboardWidgetBefore(saved, fromId, toId, definitions = DASHBOARD_WIDGETS) {
+	return moveWidgetBefore(saved, fromId, toId, definitions);
 }

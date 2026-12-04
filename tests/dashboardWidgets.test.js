@@ -113,3 +113,87 @@ test('enabled widgets are filtered and merged with their definitions', () => {
 	assert.equal(widgets[0].title, 'System Telemetry');
 	assert.equal(widgets[0].span, 12);
 });
+
+test('service widget rows survive static layout edits', () => {
+	const saved = [
+		{ id: 'system-telemetry', enabled: true, span: 12 },
+		{ id: 'service-widget-immich-1', enabled: true, span: 6, config: { widgetId: 'immich-1' } },
+		{ id: 'notes', enabled: true, span: 4 }
+	];
+	const rows = resolveDashboardWidgets(saved, definitions);
+	assert.deepEqual(
+		rows.map((row) => [row.id, row.span]),
+		[
+			['system-telemetry', 12],
+			['service-widget-immich-1', 6],
+			['notes', 4],
+			['calendar', 6]
+		]
+	);
+	assert.deepEqual(rows[1].config, { widgetId: 'immich-1' });
+
+	// The static Configure list must preserve the service row when a static
+	// widget's enabled state changes.
+	const toggled = setWidgetEnabled(saved, 'calendar', true, definitions);
+	assert.equal(toggled.find((row) => row.id === 'service-widget-immich-1').span, 6);
+
+	// Enabled display filtering only includes definitions supplied to it, so a
+	// static render never tries to mount the dynamic service row.
+	assert.deepEqual(
+		enabledDashboardWidgets(saved, definitions).map((widget) => widget.id),
+		['system-telemetry', 'notes']
+	);
+});
+
+test('service widget definitions join the shared Dashboard order', () => {
+	const withService = [
+		...definitions,
+		{
+			id: 'service-widget-immich-1',
+			title: 'Immich',
+			defaultSpan: 4,
+			defaultEnabled: true,
+			defaultConfig: { widgetId: 'immich-1' }
+		}
+	];
+	const saved = [
+		{ id: 'service-widget-immich-1', enabled: true, span: 6 },
+		{ id: 'notes', enabled: true, span: 4 },
+		{ id: 'system-telemetry', enabled: true, span: 12 }
+	];
+	const widgets = enabledDashboardWidgets(saved, withService);
+	assert.deepEqual(widgets.map((widget) => widget.id), [
+		'service-widget-immich-1',
+		'notes',
+		'system-telemetry'
+	]);
+	assert.equal(widgets[0].span, 6);
+	assert.deepEqual(widgets[0].config, { widgetId: 'immich-1' });
+
+	const moved = moveWidget(saved, 'service-widget-immich-1', 1, withService);
+	assert.deepEqual(moved.map((row) => row.id), [
+		'notes',
+		'service-widget-immich-1',
+		'system-telemetry',
+		'calendar'
+	]);
+	assert.equal(
+		setWidgetSpan(moved, 'service-widget-immich-1', 12, withService).find(
+			(row) => row.id === 'service-widget-immich-1'
+		).span,
+		12
+	);
+});
+
+test('static arrows skip service rows in Configure', () => {
+	const saved = [
+		{ id: 'system-telemetry', enabled: true, span: 12 },
+		{ id: 'service-widget-immich-1', enabled: true, span: 4 },
+		{ id: 'notes', enabled: true, span: 4 }
+	];
+	const moved = moveWidget(saved, 'system-telemetry', 1, definitions);
+	assert.deepEqual(
+		moved.filter((row) => !row.id.startsWith('service-widget-')).map((row) => row.id),
+		['notes', 'system-telemetry', 'calendar']
+	);
+});

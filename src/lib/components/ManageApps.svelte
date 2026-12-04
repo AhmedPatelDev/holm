@@ -73,6 +73,11 @@
 	let inlineHealthLabels = $state($prefs.inlineHealthLabels === true);
 	let telemetryMode = $state($prefs.telemetryMode === 'meters' ? 'meters' : 'numbers');
 	let dashboardWidgets = $state(resolveDashboardWidgets($prefs.dashboardWidgets));
+	// Service widget rows are preserved in the saved layout but configured in
+	// Integrations, so this static list skips them when numbering arrows.
+	const visibleDashboardWidgets = $derived(
+		dashboardWidgets.filter((widget) => getDashboardWidget(widget.id))
+	);
 	let containerWidth = $state($prefs.containerWidth || 'wide');
 	let textScale = $state($prefs.textScale ?? 100);
 	let particlesEnabled = $state($prefs.particlesEnabled === true);
@@ -1035,7 +1040,7 @@
 							<div class="setting-hint dashboard-widgets-note">
 								Admin-only widgets on the Dashboard tab. Drag to reorder them there, or use the arrows here.
 							</div>
-							{#each dashboardWidgets as widget, index (widget.id)}
+							{#each visibleDashboardWidgets as widget, index (widget.id)}
 								{@const definition = getDashboardWidget(widget.id)}
 								{#if definition}
 									<div class="setting-row">
@@ -1061,7 +1066,7 @@
 												<button
 													type="button"
 													class="widget-order-btn"
-													disabled={index === dashboardWidgets.length - 1}
+													disabled={index === visibleDashboardWidgets.length - 1}
 													onclick={() => moveDashboardWidget(widget.id, 1)}
 													title="Move {definition.title} down"
 													aria-label="Move {definition.title} down"

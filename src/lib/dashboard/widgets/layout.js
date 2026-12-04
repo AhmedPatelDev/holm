@@ -4,6 +4,16 @@
 
 export const DASHBOARD_GRID_COLUMNS = 12;
 
+// Service widgets are not part of the static registry: their definitions arrive
+// from the Integrations panel at runtime. Layout rows need a recognisable id so
+// the static Configure list can preserve their saved order and width.
+export const SERVICE_WIDGET_ID_PREFIX = 'service-widget-';
+const SERVICE_WIDGET_DEFAULT_SPAN = 4;
+
+export function isServiceWidgetLayoutId(id) {
+	return typeof id === 'string' && id.startsWith(SERVICE_WIDGET_ID_PREFIX);
+}
+
 export const WIDGET_SPAN_OPTIONS = [
 	{ value: 12, label: 'Full width', shortLabel: 'Full' },
 	{ value: 6, label: 'Half width', shortLabel: '1/2' },
@@ -54,8 +64,27 @@ export function resolveDashboardWidgets(saved, definitions) {
 		for (const entry of saved) {
 			if (!entry || typeof entry !== 'object') continue;
 			const id = typeof entry.id === 'string' ? entry.id : '';
+			if (!id || seen.has(id)) continue;
 			const fallback = defaults.get(id);
-			if (!fallback || seen.has(id)) continue;
+			if (!fallback) {
+				// Service widget definitions are supplied when the Dashboard renders,
+				// but Configure → Widgets only knows the static registry. Preserve
+				// their rows here so editing a static widget cannot reset a service
+				// widget's position or width.
+				if (!isServiceWidgetLayoutId(id)) continue;
+				const config =
+					entry.config && typeof entry.config === 'object' && !Array.isArray(entry.config)
+						? { ...entry.config }
+						: {};
+				rows.push({
+					id,
+					enabled: typeof entry.enabled === 'boolean' ? entry.enabled : true,
+					span: normalizeWidgetSpan(entry.span, SERVICE_WIDGET_DEFAULT_SPAN),
+					config
+				});
+				seen.add(id);
+				continue;
+			}
 			const config =
 				entry.config && typeof entry.config === 'object' && !Array.isArray(entry.config)
 					? { ...entry.config }
@@ -81,7 +110,7 @@ export function resolveDashboardWidgets(saved, definitions) {
 export function enabledDashboardWidgets(saved, definitions) {
 	const byId = new Map(definitions.map((definition) => [definition.id, definition]));
 	return resolveDashboardWidgets(saved, definitions)
-		.filter((row) => row.enabled)
+		.filter((row) => row.enabled && byId.has(row.id))
 		.map((row) => {
 			const definition = byId.get(row.id);
 			return {
@@ -109,7 +138,14 @@ export function moveWidget(saved, id, direction, definitions) {
 	const rows = resolveDashboardWidgets(saved, definitions);
 	const index = rows.findIndex((row) => row.id === id);
 	if (index < 0) return rows;
-	const target = index + (Number(direction) < 0 ? -1 : 1);
+	// Configure → Widgets knows only static definitions. Skip service rows it
+	// cannot display so an arrow press always changes what the admin can see.
+	const knownIds = new Set(definitions.map((definition) => definition.id));
+	const idIsKnown = knownIds.has(id);
+	const sameKind = (row) => knownIds.has(row.id) === idIsKnown;
+	const step = Number(direction) < 0 ? -1 : 1;
+	let target = index + step;
+	while (target >= 0 && target < rows.length && !sameKind(rows[target])) target += step;
 	if (target < 0 || target >= rows.length) return rows;
 	const next = [...rows];
 	const [row] = next.splice(index, 1);

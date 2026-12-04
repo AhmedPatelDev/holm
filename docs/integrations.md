@@ -55,6 +55,8 @@ allowlist below are implemented. Anything else is intentionally left out.
 6. Use **Test connection** before saving. Errors are shown in the form without
    including credentials or query-string API keys.
 7. **Save widget**. Enabled widgets appear automatically on the Dashboard tab.
+   They share the Dashboard layout with the built-in widgets: open
+   **Edit widgets** there to drag, reorder and resize any of them.
 
 A widget can be edited (including replacing a saved secret), switched on or off
 with **Enabled**, or removed from the same panel. Removing a widget deletes its
