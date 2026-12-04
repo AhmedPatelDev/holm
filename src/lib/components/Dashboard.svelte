@@ -11,6 +11,7 @@
 	import SetupGuideModal from '$lib/components/SetupGuideModal.svelte';
 	import BookmarkEditor from '$lib/components/BookmarkEditor.svelte';
 	import SystemStats from '$lib/components/SystemStats.svelte';
+	import { createTelemetryHistory } from '$lib/telemetryHistory.js';
 	import { recordOpen } from '$lib/launcher/frecency.js';
 	import { healthLine, healthLabel } from '$lib/health.js';
 	import {
@@ -148,6 +149,10 @@
 	const openInNewTab = $derived($prefs.openInNewTab ?? false);
 	const enabledWidgets = $derived(new Set($prefs.enabledWidgets || ['weather', 'search']));
 	const systemStatsEnabled = $derived(adminEnabled && enabledWidgets.has('systemStats'));
+	// The telemetry widget unmounts when Portal is selected. Keep its last
+	// reading and rolling sparkline history here so Dashboard returns intact.
+	let telemetryStats = $state(null);
+	let telemetryHistory = $state(createTelemetryHistory());
 	const inlineHealthLabels = $derived(adminEnabled && $prefs.inlineHealthLabels === true);
 	const categoryCardSizes = $derived($prefs.categoryCardSizes || {});
 	const categoryLayoutDefaults = $derived(siteConfig?.category_layouts || {});
@@ -713,36 +718,52 @@
 </div>
 
 <div class="dash-toolbar">
-	<div class="tab-stack">
-		<div class="tab-nav" role="tablist" aria-label="Dashboard sections">
+	<div class="tab-nav" role="tablist" aria-label="Dashboard sections">
+		<button
+			type="button"
+			role="tab"
+			aria-selected={activeTab === 'bookmarks'}
+			class="tab-link"
+			class:is-active={activeTab === 'bookmarks'}
+			onclick={() => selectTab('bookmarks')}
+		>Bookmarks</button>
+		<button
+			type="button"
+			role="tab"
+			aria-selected={activeTab === 'portal'}
+			class="tab-link"
+			class:is-active={activeTab === 'portal'}
+			onclick={() => selectTab('portal')}
+		>Portal</button>
+		{#if adminEnabled}
 			<button
 				type="button"
 				role="tab"
-				aria-selected={activeTab === 'bookmarks'}
+				aria-selected={activeTab === 'dashboard'}
 				class="tab-link"
-				class:is-active={activeTab === 'bookmarks'}
-				onclick={() => selectTab('bookmarks')}
-			>Bookmarks</button>
-			<button
-				type="button"
-				role="tab"
-				aria-selected={activeTab === 'portal'}
-				class="tab-link"
-				class:is-active={activeTab === 'portal'}
-				onclick={() => selectTab('portal')}
-			>Portal</button>
-			{#if adminEnabled}
-				<button
-					type="button"
-					role="tab"
-					aria-selected={activeTab === 'dashboard'}
-					class="tab-link"
-					class:is-active={activeTab === 'dashboard'}
-					onclick={() => selectTab('dashboard')}
-				>Dashboard</button>
-			{/if}
-		</div>
-		{#if activeTab === 'portal' && adminEnabled}
+				class:is-active={activeTab === 'dashboard'}
+				onclick={() => selectTab('dashboard')}
+			>Dashboard</button>
+		{/if}
+	</div>
+	{#if customizationEnabled && editMode && activeTab !== 'dashboard'}
+		<button
+			type="button"
+			class="done-btn"
+			onclick={exitEditMode}
+			title="Exit edit mode (Esc)"
+			aria-label="Done editing"
+		>Done</button>
+	{/if}
+</div>
+
+{#if apiError}
+	<div class="dash-error" role="alert">{apiError}</div>
+{/if}
+
+{#snippet appPanel(groups, label, emptyText)}
+	<div class="tab-panel portal-panel" role="tabpanel" aria-label={label}>
+		{#if adminEnabled}
 			<div class="portal-subtabs" role="tablist" aria-label="Portal view">
 				<button
 					type="button"
@@ -763,119 +784,103 @@
 				>Services</button>
 			</div>
 		{/if}
-	</div>
-	{#if customizationEnabled && editMode && activeTab !== 'dashboard'}
-		<button
-			type="button"
-			class="done-btn"
-			onclick={exitEditMode}
-			title="Exit edit mode (Esc)"
-			aria-label="Done editing"
-		>Done</button>
-	{/if}
-</div>
+		<div class="portal-content">
+			{#if groups.length === 0}
+				<div class="empty-state"><p>{emptyText}</p></div>
+			{/if}
 
-{#if apiError}
-	<div class="dash-error" role="alert">{apiError}</div>
-{/if}
-
-{#snippet appPanel(groups, label, emptyText)}
-	<div class="tab-panel" role="tabpanel" aria-label={label}>
-		{#if groups.length === 0}
-			<div class="empty-state"><p>{emptyText}</p></div>
-		{/if}
-
-		{#each groups as group (group.key)}
-			{@const groupCardSize = categorySize(group.name) || cardSize}
-			<section
-				class="category-section"
-				aria-label={group.label}
-				class:is-drop-target={dragPortalId != null}
-				ondragover={portalDragOver}
-				ondrop={(e) => dropPortalOnCategory(e, group.name)}
-			>
-				<div class="category-head">
-					<h2 class="category-title">{group.label}</h2>
-					{#if editMode}
-						<div class="category-actions">
-							<button type="button" class="mini-btn" onclick={() => movePortalCategory(group.name, -1, groups)} title="Move category up" aria-label="Move {group.label} up">↑</button>
-							<button type="button" class="mini-btn" onclick={() => movePortalCategory(group.name, 1, groups)} title="Move category down" aria-label="Move {group.label} down">↓</button>
-						</div>
-					{/if}
-				</div>
-				<div class="card-grid size-{groupCardSize} width-{containerWidth}">
-					{#each group.items as app (app.id)}
-						{@const size = portalSizeOf(app, group.name)}
-						{@const healthEntry = healthLine(app, health[app.id], healthNow)}
-						{@const ping = pingState(app)}
-						<div
-							class="card-wrap span-{size}"
-							role="group"
-							aria-label={app.name}
-							class:is-dragging={dragPortalId === app.id}
-							draggable={editMode}
-							ondragstart={(e) => beginPortalDrag(e, app)}
-							ondragend={endPortalDrag}
-						>
-							<a
-								class="dash-card card-{size}"
-								class:health-faded={health[app.id]?.state === 'down'}
-								class:has-ping={!!ping && !editMode}
-								class:has-health-label={!!ping && inlineHealthLabels && !editMode}
-								class:icon-bare={app.iconStyle === 'bare'}
-								class:has-accent={!!app.accentColor}
-								style={app.accentColor ? `--card-accent: ${app.accentColor}` : undefined}
-								href={editMode ? undefined : app.url}
-								target={editMode ? undefined : openInNewTab ? '_blank' : undefined}
-								rel={editMode ? undefined : openInNewTab ? 'noopener noreferrer' : undefined}
-								title={healthEntry ? undefined : app.name}
-								aria-label={healthLabel(app, health[app.id])}
-								onclick={(e) => onPortalClick(e, app)}
-								oncontextmenu={editMode ? undefined : (e) => showContext(app, e)}
+			{#each groups as group (group.key)}
+				{@const groupCardSize = categorySize(group.name) || cardSize}
+				<section
+					class="category-section"
+					aria-label={group.label}
+					class:is-drop-target={dragPortalId != null}
+					ondragover={portalDragOver}
+					ondrop={(e) => dropPortalOnCategory(e, group.name)}
+				>
+					<div class="category-head">
+						<h2 class="category-title">{group.label}</h2>
+						{#if editMode}
+							<div class="category-actions">
+								<button type="button" class="mini-btn" onclick={() => movePortalCategory(group.name, -1, groups)} title="Move category up" aria-label="Move {group.label} up">↑</button>
+								<button type="button" class="mini-btn" onclick={() => movePortalCategory(group.name, 1, groups)} title="Move category down" aria-label="Move {group.label} down">↓</button>
+							</div>
+						{/if}
+					</div>
+					<div class="card-grid size-{groupCardSize} width-{containerWidth}">
+						{#each group.items as app (app.id)}
+							{@const size = portalSizeOf(app, group.name)}
+							{@const healthEntry = healthLine(app, health[app.id], healthNow)}
+							{@const ping = pingState(app)}
+							<div
+								class="card-wrap span-{size}"
+								role="group"
+								aria-label={app.name}
+								class:is-dragging={dragPortalId === app.id}
+								draggable={editMode}
+								ondragstart={(e) => beginPortalDrag(e, app)}
+								ondragend={endPortalDrag}
 							>
-								<span class="dash-icon" style={iconStyle === 'colored' && size !== 'medium' && app.iconStyle !== 'bare' ? getBrandBgStyle(app.icon) : ''}>
-									<AppIcon icon={app.icon} name={app.name} size={size === 'medium' ? 'w-7 h-7' : 'w-6 h-6'} {iconStyle} />
-									{#if healthEntry}
-										<span class="health-dot health-{healthEntry.tone}" aria-hidden="true"></span>
-									{/if}
-								</span>
-								<span class="dash-text">
-									<span class="dash-title">{app.name}</span>
-									{#if size !== 'compact'}
-										<span class="dash-sub" class:is-description={!!app.description}>{app.description || app.subtitle || urlHost(app.url)}</span>
-									{/if}
-								</span>
-								{#if ping && !editMode}
-									<span
-										class="ping-badge ping-{ping}"
-										title={pingTitle(app)}
-										aria-label={pingTitle(app)}
-										role="img"
-									></span>
-								{/if}
-								{#if ping && inlineHealthLabels && !editMode}
-									<span class="inline-health-label inline-health-{ping}" title={pingTitle(app)} aria-hidden="true">
-										{pingInlineLabel(app)}
+								<a
+									class="dash-card card-{size}"
+									class:health-faded={health[app.id]?.state === 'down'}
+									class:has-ping={!!ping && !editMode}
+									class:has-health-label={!!ping && inlineHealthLabels && !editMode}
+									class:icon-bare={app.iconStyle === 'bare'}
+									class:has-accent={!!app.accentColor}
+									style={app.accentColor ? `--card-accent: ${app.accentColor}` : undefined}
+									href={editMode ? undefined : app.url}
+									target={editMode ? undefined : openInNewTab ? '_blank' : undefined}
+									rel={editMode ? undefined : openInNewTab ? 'noopener noreferrer' : undefined}
+									title={healthEntry ? undefined : app.name}
+									aria-label={healthLabel(app, health[app.id])}
+									onclick={(e) => onPortalClick(e, app)}
+									oncontextmenu={editMode ? undefined : (e) => showContext(app, e)}
+								>
+									<span class="dash-icon" style={iconStyle === 'colored' && size !== 'medium' && app.iconStyle !== 'bare' ? getBrandBgStyle(app.icon) : ''}>
+										<AppIcon icon={app.icon} name={app.name} size={size === 'medium' ? 'w-7 h-7' : 'w-6 h-6'} {iconStyle} />
+										{#if healthEntry}
+											<span class="health-dot health-{healthEntry.tone}" aria-hidden="true"></span>
+										{/if}
 									</span>
+									<span class="dash-text">
+										<span class="dash-title">{app.name}</span>
+										{#if size !== 'compact'}
+											<span class="dash-sub" class:is-description={!!app.description}>{app.description || app.subtitle || urlHost(app.url)}</span>
+										{/if}
+									</span>
+									{#if ping && !editMode}
+										<span
+											class="ping-badge ping-{ping}"
+											title={pingTitle(app)}
+											aria-label={pingTitle(app)}
+											role="img"
+										></span>
+									{/if}
+									{#if ping && inlineHealthLabels && !editMode}
+										<span class="inline-health-label inline-health-{ping}" title={pingTitle(app)} aria-hidden="true">
+											{pingInlineLabel(app)}
+										</span>
+									{/if}
+								</a>
+								{#if editMode}
+									<div class="card-controls">
+										<button
+											type="button"
+											class="card-btn size-btn"
+											title="Cycle card size"
+											aria-label="Card size for {app.name}: {portalSizeLabel(app)}"
+											onclick={() => cyclePortalSize(app)}
+											onpointerdown={(e) => e.stopPropagation()}
+										>{portalSizeLabel(app)}</button>
+									</div>
 								{/if}
-							</a>
-							{#if editMode}
-								<div class="card-controls">
-									<button
-										type="button"
-										class="card-btn size-btn"
-										title="Cycle card size"
-										aria-label="Card size for {app.name}: {portalSizeLabel(app)}"
-										onclick={() => cyclePortalSize(app)}
-										onpointerdown={(e) => e.stopPropagation()}
-									>{portalSizeLabel(app)}</button>
-								</div>
-							{/if}
-						</div>
-					{/each}
-				</div>
-			</section>
-		{/each}
+							</div>
+						{/each}
+					</div>
+				</section>
+			{/each}
+		</div>
 	</div>
 {/snippet}
 
@@ -1022,7 +1027,7 @@
 	<div class="tab-panel dashboard-panel" role="tabpanel" aria-label="Dashboard">
 		{#if systemStatsEnabled}
 			<div class="dashboard-telemetry">
-				<SystemStats />
+				<SystemStats bind:stats={telemetryStats} bind:history={telemetryHistory} />
 			</div>
 		{:else}
 			<div class="empty-state">
@@ -1092,12 +1097,6 @@
 		margin: 0 auto 1.75rem;
 		min-height: 2rem;
 	}
-	.tab-stack {
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		gap: 0.35rem;
-	}
 	.tab-nav {
 		display: flex;
 		align-items: center;
@@ -1147,8 +1146,9 @@
 	.portal-subtabs {
 		display: flex;
 		align-items: center;
-		justify-content: center;
+		justify-content: flex-start;
 		gap: 0.3rem;
+		padding: 0;
 	}
 	.subtab-link {
 		position: relative;
@@ -1259,6 +1259,14 @@
 		flex-direction: column;
 		gap: 1.9rem;
 		padding-bottom: 0.5rem;
+	}
+	.portal-panel {
+		gap: 1.15rem;
+	}
+	.portal-content {
+		display: flex;
+		flex-direction: column;
+		gap: 1.9rem;
 	}
 	.dashboard-panel {
 		padding-top: 0.35rem;

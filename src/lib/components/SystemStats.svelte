@@ -1,18 +1,20 @@
 <script>
 	// Admin-only host telemetry strip, mounted by the Dashboard tab. Polls the
-	// admin-gated endpoint only while the tab is visible, so a hidden dashboard
-	// does not keep asking.
+	// admin-gated endpoint only while mounted; the Dashboard parent keeps the
+	// rolling history so switching tabs does not reset the sparklines.
 	import { browser } from '$app/environment';
 	import { prefs } from '$lib/stores/prefs.js';
+	import { SPARK_HISTORY, createTelemetryHistory } from '$lib/telemetryHistory.js';
 
 	const POLL = 4_000;
-	const HISTORY = 24;
 	const SPARK_W = 56;
 	const SPARK_H = 16;
 
-	let stats = $state(null);
+	let {
+		stats = $bindable(null),
+		history = $bindable(createTelemetryHistory())
+	} = $props();
 	let failed = $state(false);
-	let history = $state({ cpu: [], gpu: [], ram: [] });
 
 	// Keep the stored values (`numbers` / `meters`) for backward compatibility,
 	// but name the two presentations after what they actually render.
@@ -20,7 +22,7 @@
 
 	function pushHistory(key, value) {
 		if (!Number.isFinite(value)) return;
-		const next = [...(history[key] || []), Math.max(0, Math.min(100, value))].slice(-HISTORY);
+		const next = [...(history[key] || []), Math.max(0, Math.min(100, value))].slice(-SPARK_HISTORY);
 		history = { ...history, [key]: next };
 	}
 
@@ -100,17 +102,25 @@
 	const ramAria = $derived(ramUsage ? `RAM ${percent(stats?.ram?.percent)}, ${ramUsage}` : ramTitle);
 </script>
 
-{#if stats}
-	<div class="system-stats" class:is-sparklines={mode === 'sparklines'} role="group" aria-label="System telemetry">
+{#snippet sparkline(values, muted = false)}
+	<span class="spark-frame" class:is-muted={muted} aria-hidden="true">
+		<span class="spark-bracket">[</span>
+		<svg class="spark" viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} preserveAspectRatio="none" aria-hidden="true">
+			<polyline points={sparkPoints(values)} />
+		</svg>
+		<span class="spark-bracket">]</span>
+	</span>
+{/snippet}
+
+{#if stats || !failed}
+	<div class="system-stats" class:is-sparklines={mode === 'sparklines'} class:is-loading={!stats} role="group" aria-label="System telemetry">
 		<span class="stat" title={cpuTitle}>
 			<span class="label">CPU</span>
-			<span class="value">{percent(stats.cpu?.percent)}</span>
+			<span class="value">{percent(stats?.cpu?.percent)}</span>
 			{#if mode === 'bars'}
-				<span class="meter" aria-hidden="true"><span class="meter-fill" style={`width: ${width(stats.cpu?.percent)}%`}></span></span>
-			{:else if history.cpu.length > 1}
-				<svg class="spark" viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} aria-hidden="true">
-					<polyline points={sparkPoints(history.cpu)} />
-				</svg>
+				<span class="meter" aria-hidden="true"><span class="meter-fill" style={`width: ${width(stats?.cpu?.percent)}%`}></span></span>
+			{:else}
+				{@render sparkline(history.cpu)}
 			{/if}
 		</span>
 		<span class="divider" aria-hidden="true"></span>
@@ -121,13 +131,11 @@
 			aria-label={gpuUsage ? gpuAria : undefined}
 		>
 			<span class="label">GPU</span>
-			<span class="value">{stats.gpu?.available ? percent(stats.gpu.utilization) : '—'}</span>
-			{#if mode === 'bars' && stats.gpu?.available}
+			<span class="value">{stats?.gpu?.available ? percent(stats.gpu.utilization) : '—'}</span>
+			{#if mode === 'bars' && stats?.gpu?.available}
 				<span class="meter" aria-hidden="true"><span class="meter-fill" style={`width: ${width(stats.gpu.utilization)}%`}></span></span>
-			{:else if mode === 'sparklines' && stats.gpu?.available && history.gpu.length > 1}
-				<svg class="spark" viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} aria-hidden="true">
-					<polyline points={sparkPoints(history.gpu)} />
-				</svg>
+			{:else if mode === 'sparklines'}
+				{@render sparkline(history.gpu, !stats?.gpu?.available)}
 			{/if}
 			{#if gpuUsage}
 				<span class="usage-popover" aria-hidden="true">{gpuUsage}</span>
@@ -141,20 +149,18 @@
 			aria-label={ramUsage ? ramAria : undefined}
 		>
 			<span class="label">RAM</span>
-			<span class="value">{percent(stats.ram?.percent)}</span>
+			<span class="value">{percent(stats?.ram?.percent)}</span>
 			{#if mode === 'bars'}
-				<span class="meter" aria-hidden="true"><span class="meter-fill" style={`width: ${width(stats.ram?.percent)}%`}></span></span>
-			{:else if history.ram.length > 1}
-				<svg class="spark" viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} aria-hidden="true">
-					<polyline points={sparkPoints(history.ram)} />
-				</svg>
+				<span class="meter" aria-hidden="true"><span class="meter-fill" style={`width: ${width(stats?.ram?.percent)}%`}></span></span>
+			{:else}
+				{@render sparkline(history.ram)}
 			{/if}
 			{#if ramUsage}
 				<span class="usage-popover" aria-hidden="true">{ramUsage}</span>
 			{/if}
 		</button>
 	</div>
-{:else if failed}
+{:else}
 	<div class="system-stats is-failed" role="status">System telemetry unavailable</div>
 {/if}
 
@@ -207,6 +213,8 @@
 		text-transform: uppercase;
 	}
 	.value {
+		display: inline-block;
+		min-width: 3ch;
 		color: var(--text);
 		font-weight: 600;
 		font-variant-numeric: tabular-nums;
@@ -242,10 +250,32 @@
 	.stat:nth-child(5) .meter-fill {
 		background: #38bdf8;
 	}
-	.spark {
-		width: 3.5rem;
+	.spark-frame {
+		display: inline-flex;
+		align-items: center;
+		width: 4rem;
 		height: 1rem;
 		flex: 0 0 auto;
+		gap: 0.12rem;
+		opacity: 1;
+		transition: opacity 160ms ease;
+	}
+	.spark-frame.is-muted {
+		opacity: 0.38;
+	}
+	.spark-bracket {
+		color: var(--text-dim);
+		font-size: 0.6rem;
+		font-weight: 500;
+		line-height: 1;
+		opacity: 0.55;
+		user-select: none;
+	}
+	.spark {
+		width: auto;
+		min-width: 0;
+		height: 1rem;
+		flex: 1 1 auto;
 		overflow: visible;
 	}
 	.spark polyline {

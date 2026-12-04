@@ -9,9 +9,6 @@
 	let { open = $bindable(false), onmanageapps = null, showAuth = true } = $props();
 
 	let name = $derived($prefs.name || '');
-	let initial = $derived(name ? name.charAt(0).toUpperCase() : '');
-	// Show gear icon when no auth (no user initial to display)
-	let buttonLabel = $derived(initial || '⚙');
 
 	function handleLogout() {
 		prefs.reset();
@@ -42,11 +39,15 @@
 <!-- Desktop: top-right icon button with popup below -->
 <div class="user-menu hidden md:block fixed top-6 right-6 z-[60]">
 	<button
-		class="w-9 h-9 rounded-[10px] glass-card text-content text-[0.8rem] font-semibold flex items-center justify-center cursor-pointer transition-all duration-200 hover:text-content shadow-theme"
+		class="w-9 h-9 rounded-[10px] glass-card text-content flex items-center justify-center cursor-pointer transition-all duration-200 hover:text-content shadow-theme"
 		title={name || 'Settings'}
+		aria-label={name ? `Open menu for ${name}` : 'Open user menu'}
 		onclick={() => open = !open}
 	>
-		{buttonLabel}
+		<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<circle cx="12" cy="8" r="4" />
+			<path d="M4.5 20.5a7.5 7.5 0 0 1 15 0" />
+		</svg>
 	</button>
 
 	{#if open}
@@ -90,11 +91,15 @@
 <!-- Mobile: bottom-right FAB + bottom sheet -->
 <div class="user-menu dock-account md:hidden fixed z-[60]">
 	<button
-		class="w-[50px] h-[50px] rounded-[16px] glass-card text-content text-[0.8rem] font-semibold flex items-center justify-center cursor-pointer transition-all duration-200 hover:text-content shadow-theme relative"
+		class="w-[50px] h-[50px] rounded-[16px] glass-card text-content flex items-center justify-center cursor-pointer transition-all duration-200 hover:text-content shadow-theme relative"
 		title={name || 'Settings'}
+		aria-label={name ? `Open menu for ${name}` : 'Open user menu'}
 		onclick={() => open = !open}
 	>
-		{buttonLabel}
+		<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+			<circle cx="12" cy="8" r="4" />
+			<path d="M4.5 20.5a7.5 7.5 0 0 1 15 0" />
+		</svg>
 	</button>
 
 	{#if open}
