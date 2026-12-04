@@ -1,9 +1,13 @@
 import { json } from '@sveltejs/kit';
 import { isAdmin } from '$lib/server/appAccess.js';
-import { getAppsConfig } from '$lib/server/config.js';
 import { getSessionUser } from '$lib/server/session.js';
-import { listServiceWidgetTypes } from '$lib/server/serviceWidgets/registry.js';
-import { databaseReady, listServiceWidgetsForAdmin } from '$lib/server/serviceWidgets/store.js';
+import { getServiceWidgetDefinition, listServiceWidgetTypes, safeErrorMessage } from '$lib/server/serviceWidgets/registry.js';
+import {
+	createServiceWidget,
+	databaseReady,
+	listServiceWidgetsForAdmin
+} from '$lib/server/serviceWidgets/store.js';
+import { invalidateServiceWidget } from '$lib/server/serviceWidgets/runtime.js';
 
 function gate({ cookies, url }) {
 	const user = getSessionUser(cookies, url);
@@ -16,23 +20,48 @@ export async function GET(event) {
 	const { response } = gate(event);
 	if (response) return response;
 	const enabled = await databaseReady();
-	const apps = getAppsConfig().map((app) => ({
-		id: app.id,
-		name: app.name,
-		sidebar_name: app.sidebar_name || '',
-		url: app.url,
-		service: app.service === true,
-		category: app.category || '',
-		icon: app.icon || '',
-		iconStyle: app.iconStyle || ''
-	}));
 	return json(
 		{
 			database: enabled,
-			apps,
 			types: listServiceWidgetTypes(),
 			widgets: enabled ? await listServiceWidgetsForAdmin() : []
 		},
 		{ headers: { 'cache-control': 'no-store' } }
 	);
+}
+
+export async function POST(event) {
+	const { response } = gate(event);
+	if (response) return response;
+	if (!(await databaseReady())) {
+		return json({ error: 'Service widgets need database.enabled: true' }, { status: 503 });
+	}
+
+	let body;
+	try {
+		body = await event.request.json();
+	} catch {
+		return json({ error: 'Invalid JSON' }, { status: 400 });
+	}
+	const type = String(body?.type || '');
+	if (!getServiceWidgetDefinition(type)) {
+		return json({ error: 'Unknown service widget type' }, { status: 400 });
+	}
+
+	try {
+		const saved = await createServiceWidget({
+			type,
+			label: body?.label,
+			config: body?.config || {},
+			fields: body?.fields || [],
+			enabled: body?.enabled
+		});
+		invalidateServiceWidget(saved.id);
+		return json(
+			{ ok: true, widget: saved },
+			{ headers: { 'cache-control': 'no-store' } }
+		);
+	} catch (error) {
+		return json({ error: safeErrorMessage(error) }, { status: 400 });
+	}
 }

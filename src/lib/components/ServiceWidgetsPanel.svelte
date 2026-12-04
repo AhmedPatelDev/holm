@@ -1,11 +1,13 @@
 <script>
 	import { onMount } from 'svelte';
+	import { resolveIcon } from '$lib/apps.js';
 	import AppIcon from '$lib/components/AppIcon.svelte';
+
+	let { telemetryMode = 'numbers', onTelemetryModeChange = () => {} } = $props();
 
 	let loading = $state(true);
 	let loadError = $state('');
 	let database = $state(true);
-	let apps = $state([]);
 	let types = $state([]);
 	let widgets = $state([]);
 	let form = $state(null);
@@ -16,24 +18,10 @@
 	let testStatus = $state(null);
 	let formError = $state('');
 
-	const configuredIds = $derived(new Set(widgets.map((widget) => widget.appId)));
-	const availableApps = $derived(
-		apps
-			.filter((app) => form?.mode === 'edit' && app.id === form.appId ? true : !configuredIds.has(app.id))
-			.sort((a, b) => Number(a.service) - Number(b.service) || a.name.localeCompare(b.name))
-	);
 	const definition = $derived(form ? types.find((type) => type.id === form.type) || null : null);
-
-	function appFor(id) {
-		return apps.find((app) => app.id === id) || { id, name: id, icon: '' };
-	}
 
 	function typeFor(id) {
 		return types.find((type) => type.id === id) || null;
-	}
-
-	function widgetFor(id) {
-		return widgets.find((widget) => widget.appId === id) || null;
 	}
 
 	async function load() {
@@ -44,7 +32,6 @@
 			const data = await res.json().catch(() => ({}));
 			if (!res.ok) throw new Error(data.error || `Could not load service widgets (${res.status})`);
 			database = data.database !== false;
-			apps = data.apps || [];
 			types = data.types || [];
 			widgets = data.widgets || [];
 		} catch (error) {
@@ -65,42 +52,10 @@
 		return config;
 	}
 
-	function suggestedType(appId) {
-		const normalized = String(appId || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-		const aliases = {
-			jellyseerr: 'seerr',
-			overseerr: 'seerr',
-			pihole: 'pihole',
-			homeassistant: 'homeassistant',
-			homebox: 'homebox',
-			uptimekuma: 'uptimekuma',
-			audiobookshelf: 'audiobookshelf',
-			bookorbit: 'bookorbit',
-			qbittorrent: 'qbittorrent',
-			sabnzbd: 'sabnzbd',
-			prowlarr: 'prowlarr',
-			radarr: 'radarr',
-			sonarr: 'sonarr',
-			bazarr: 'bazarr',
-			tdarr: 'tdarr',
-			gluetun: 'gluetun',
-			portainer: 'portainer',
-			caddy: 'caddy',
-			backrest: 'backrest',
-			jellyfin: 'jellyfin',
-			immich: 'immich',
-			mealie: 'mealie',
-			dispatcharr: 'dispatcharr',
-			esphome: 'esphome',
-			minecraft: 'minecraft'
-		};
-		return aliases[normalized] || '';
-	}
-
 	function startAdd() {
 		testStatus = null;
 		formError = '';
-		form = { mode: 'add', appId: '', type: '', config: {}, fields: [] };
+		form = { mode: 'add', id: null, type: '', label: '', config: {}, fields: [] };
 	}
 
 	function startEdit(widget) {
@@ -108,8 +63,9 @@
 		formError = '';
 		form = {
 			mode: 'edit',
-			appId: widget.appId,
+			id: widget.id,
 			type: widget.type,
+			label: widget.label || '',
 			config: { ...widget.config },
 			fields: [...(widget.fields || [])]
 		};
@@ -119,12 +75,6 @@
 		form = null;
 		formError = '';
 		testStatus = null;
-	}
-
-	function changeApp() {
-		if (!form || form.mode !== 'add' || form.type) return;
-		const suggested = suggestedType(form.appId);
-		if (suggested && types.some((type) => type.id === suggested)) changeType(suggested);
 	}
 
 	function changeType(typeId) {
@@ -147,12 +97,18 @@
 	}
 
 	function payload() {
-		return { appId: form.appId, type: form.type, config: form.config, fields: form.fields };
+		return {
+			id: form.id,
+			type: form.type,
+			label: form.label,
+			config: form.config,
+			fields: form.fields
+		};
 	}
 
 	async function testForm() {
-		if (!form?.appId || !form?.type) {
-			testStatus = { ok: false, message: 'Choose an app and widget type first.' };
+		if (!form?.type) {
+			testStatus = { ok: false, message: 'Choose a widget type first.' };
 			return;
 		}
 		testing = true;
@@ -176,18 +132,18 @@
 
 	async function testSaved(widget) {
 		if (testingId) return;
-		testingId = widget.appId;
+		testingId = widget.id;
 		testStatus = null;
 		try {
 			const res = await fetch('/api/admin/service-widgets/test', {
 				method: 'POST',
 				headers: { 'content-type': 'application/json' },
-				body: JSON.stringify({ appId: widget.appId, type: widget.type, config: widget.config })
+				body: JSON.stringify({ id: widget.id, type: widget.type, config: widget.config })
 			});
 			const data = await res.json().catch(() => ({}));
 			testStatus = res.ok
-				? { ok: true, message: `${appFor(widget.appId).name}: ${data.message || 'Connection succeeded.'}` }
-				: { ok: false, message: `${appFor(widget.appId).name}: ${data.error || `Test failed (${res.status})`}` };
+				? { ok: true, message: `${widget.label}: ${data.message || 'Connection succeeded.'}` }
+				: { ok: false, message: `${widget.label}: ${data.error || `Test failed (${res.status})`}` };
 		} catch (error) {
 			testStatus = { ok: false, message: error.message || 'Test failed' };
 		} finally {
@@ -197,10 +153,10 @@
 
 	async function toggleWidget(widget, enabled) {
 		if (togglingId) return;
-		togglingId = widget.appId;
+		togglingId = widget.id;
 		testStatus = null;
 		try {
-			const res = await fetch(`/api/admin/service-widgets/${encodeURIComponent(widget.appId)}`, {
+			const res = await fetch(`/api/admin/service-widgets/${encodeURIComponent(widget.id)}`, {
 				method: 'PATCH',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify({ enabled })
@@ -208,7 +164,7 @@
 			const data = await res.json().catch(() => ({}));
 			if (!res.ok) throw new Error(data.error || `Update failed (${res.status})`);
 			widgets = widgets.map((entry) =>
-				entry.appId === widget.appId ? { ...entry, enabled } : entry
+				entry.id === widget.id ? { ...entry, enabled } : entry
 			);
 			if (typeof window !== 'undefined') {
 				window.dispatchEvent(new CustomEvent('holm:service-widgets-changed'));
@@ -216,7 +172,7 @@
 		} catch (error) {
 			testStatus = {
 				ok: false,
-				message: `${appFor(widget.appId).name}: ${error.message || 'Could not update widget'}`
+				message: `${widget.label}: ${error.message || 'Could not update widget'}`
 			};
 		} finally {
 			togglingId = null;
@@ -225,15 +181,19 @@
 
 	async function saveForm(event) {
 		event?.preventDefault();
-		if (!form?.appId || !form?.type) {
-			formError = 'Choose an app and widget type first.';
+		if (!form?.type) {
+			formError = 'Choose a widget type first.';
 			return;
 		}
 		saving = true;
 		formError = '';
 		try {
-			const res = await fetch(`/api/admin/service-widgets/${encodeURIComponent(form.appId)}`, {
-				method: 'PUT',
+			const endpoint =
+				form.mode === 'edit'
+					? `/api/admin/service-widgets/${encodeURIComponent(form.id)}`
+					: '/api/admin/service-widgets';
+			const res = await fetch(endpoint, {
+				method: form.mode === 'edit' ? 'PUT' : 'POST',
 				headers: { 'content-type': 'application/json' },
 				body: JSON.stringify(payload())
 			});
@@ -253,14 +213,13 @@
 	}
 
 	async function removeWidget(widget) {
-		const app = appFor(widget.appId);
-		if (!confirm(`Remove the ${typeFor(widget.type)?.name || widget.type} widget from ${app.name}?`)) return;
+		if (!confirm(`Remove the ${widget.label} widget?`)) return;
 		try {
-			const res = await fetch(`/api/admin/service-widgets/${encodeURIComponent(widget.appId)}`, { method: 'DELETE' });
+			const res = await fetch(`/api/admin/service-widgets/${encodeURIComponent(widget.id)}`, { method: 'DELETE' });
 			const data = await res.json().catch(() => ({}));
 			if (!res.ok) throw new Error(data.error || `Remove failed (${res.status})`);
 			await load();
-			if (form?.appId === widget.appId) form = null;
+			if (form?.id === widget.id) form = null;
 			if (typeof window !== 'undefined') {
 				window.dispatchEvent(new CustomEvent('holm:service-widgets-changed'));
 			}
@@ -285,9 +244,37 @@
 			<span class="text-[0.6rem] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded-full bg-surface-input text-content-dim border border-border-card">Admin</span>
 		</div>
 		<p class="text-[0.72rem] text-content-dim mt-1 max-w-2xl leading-relaxed">
-			Add live metric tiles to the Dashboard tab. Credentials stay on the server, encrypted at rest, and only the selected metric values are sent to the page. Enabled widgets appear automatically on Dashboard.
+			Add standalone live metric tiles to the Dashboard tab. Credentials stay on the server, encrypted at rest, and only the selected metric values are sent to the page. Enabled widgets appear automatically on Dashboard.
 		</p>
 	</header>
+
+	<section class="mb-5 rounded-xl border border-border-card bg-surface-input/30 p-4" aria-labelledby="telemetry-settings-title">
+		<div class="text-[0.8rem] font-semibold text-content" id="telemetry-settings-title">System telemetry</div>
+		<p class="text-[0.68rem] text-content-dim mt-1 max-w-2xl leading-relaxed">
+			Choose how the Dashboard telemetry strip shows CPU, GPU and RAM.
+		</p>
+		<div class="mt-3 flex flex-wrap items-center gap-2.5">
+			<span class="text-[0.62rem] font-medium text-content-dim uppercase tracking-wider">Display</span>
+			<div class="segmented" role="radiogroup" aria-label="Telemetry display">
+				<button
+					type="button"
+					role="radio"
+					aria-checked={telemetryMode === 'numbers'}
+					class="segmented-item"
+					class:is-active={telemetryMode === 'numbers'}
+					onclick={() => onTelemetryModeChange('numbers')}
+				>Percentages &amp; Bars</button>
+				<button
+					type="button"
+					role="radio"
+					aria-checked={telemetryMode === 'meters'}
+					class="segmented-item"
+					class:is-active={telemetryMode === 'meters'}
+					onclick={() => onTelemetryModeChange('meters')}
+				>Sparklines &amp; Values</button>
+			</div>
+		</div>
+	</section>
 
 	{#if loading}
 		<div class="text-[0.75rem] text-content-dim font-mono py-4">Loading service widgets…</div>
@@ -312,27 +299,11 @@
 				onsubmit={saveForm}
 			>
 				<div class="flex items-center justify-between gap-3 mb-3">
-					<div class="text-[0.8rem] font-semibold text-content">{form.mode === 'edit' ? `Edit ${appFor(form.appId).name}` : 'Add a service widget'}</div>
+					<div class="text-[0.8rem] font-semibold text-content">{form.mode === 'edit' ? `Edit ${form.label || typeFor(form.type)?.name || 'service widget'}` : 'Add a service widget'}</div>
 					<button type="button" class="text-[0.7rem] text-content-dim hover:text-content bg-transparent border-none cursor-pointer" onclick={cancelForm}>Cancel</button>
 				</div>
 
 				<div class="grid gap-3 md:grid-cols-2">
-					<label class="flex flex-col gap-1">
-						<span class="text-[0.66rem] font-medium text-content-dim uppercase tracking-wider">App or service</span>
-						<select
-							class="rounded-lg border border-border-card bg-surface-input text-content text-[0.75rem] px-2.5 py-2"
-							bind:value={form.appId}
-							disabled={form.mode === 'edit'}
-							onchange={changeApp}
-							required
-						>
-							<option value="">Choose an app…</option>
-							{#each availableApps as app (app.id)}
-								<option value={app.id}>{app.name}{app.service ? ' · Service' : ''}</option>
-							{/each}
-						</select>
-					</label>
-
 					<label class="flex flex-col gap-1">
 						<span class="text-[0.66rem] font-medium text-content-dim uppercase tracking-wider">Widget</span>
 						<select
@@ -346,6 +317,17 @@
 								<option value={type.id}>{type.name}</option>
 							{/each}
 						</select>
+					</label>
+
+					<label class="flex flex-col gap-1">
+						<span class="text-[0.66rem] font-medium text-content-dim uppercase tracking-wider">Display label <span class="normal-case tracking-normal text-content-dim">(optional)</span></span>
+						<input
+							type="text"
+							maxlength="80"
+							class="rounded-lg border border-border-card bg-surface-input text-content text-[0.75rem] px-2.5 py-2"
+							placeholder={definition?.name || 'Defaults to the widget name'}
+							bind:value={form.label}
+						/>
 					</label>
 				</div>
 
@@ -399,7 +381,7 @@
 					</div>
 
 					<div class="mt-4">
-						<div class="text-[0.66rem] font-medium text-content-dim uppercase tracking-wider mb-2">Visible card fields</div>
+						<div class="text-[0.66rem] font-medium text-content-dim uppercase tracking-wider mb-2">Visible fields</div>
 						<div class="flex flex-wrap gap-2">
 							{#each definition.metrics as metric (metric.key)}
 								<label class="inline-flex items-center gap-1.5 rounded-full border border-border-card bg-surface-input px-2.5 py-1 text-[0.68rem] text-content-dim cursor-pointer">
@@ -438,7 +420,7 @@
 		{/if}
 
 		<div class="flex items-center justify-between gap-3 mb-3">
-			<div class="text-[0.72rem] font-semibold text-content">Attached widgets</div>
+			<div class="text-[0.72rem] font-semibold text-content">Configured widgets</div>
 			{#if !form}
 				<button
 					type="button"
@@ -451,21 +433,19 @@
 		{#if widgets.length === 0}
 			<div class="rounded-xl border border-dashed border-border-card px-4 py-6 text-center">
 				<div class="text-[0.75rem] text-content">No service widgets yet.</div>
-				<div class="text-[0.68rem] text-content-dim mt-1">Attach one to an app or service to add a live tile to the Dashboard.</div>
+				<div class="text-[0.68rem] text-content-dim mt-1">Add one to place a live tile on the Dashboard.</div>
 			</div>
 		{:else}
 			<div class="flex flex-col gap-2">
-				{#each widgets as widget (widget.appId)}
-					{@const app = appFor(widget.appId)}
+				{#each widgets as widget (widget.id)}
 					{@const type = typeFor(widget.type)}
 					<div class="rounded-xl border border-border-card bg-surface-input/30 px-3 py-2.5 flex items-center gap-3">
 						<span class="w-8 h-8 rounded-lg flex items-center justify-center bg-surface-card-strong shrink-0 overflow-hidden">
-							<AppIcon icon={app.icon} name={app.name} size="w-4 h-4" iconStyle="white" />
+							<AppIcon icon={resolveIcon(type?.icon)} name={widget.label} size="w-4 h-4" iconStyle="white" />
 						</span>
 						<div class="min-w-0 flex-1">
 							<div class="flex items-center gap-1.5 min-w-0">
-								<span class="text-[0.76rem] font-medium text-content truncate">{app.name}</span>
-								{#if app.service}<span class="text-[0.58rem] font-mono uppercase tracking-wider text-content-dim shrink-0">Service</span>{/if}
+								<span class="text-[0.76rem] font-medium text-content truncate">{widget.label}</span>
 							</div>
 							<div class="text-[0.66rem] text-content-dim truncate">{type?.name || widget.type} · {metricExample(widget)}</div>
 						</div>
@@ -478,17 +458,17 @@
 									type="checkbox"
 									class="accent-current"
 									checked={widget.enabled !== false}
-									disabled={togglingId === widget.appId}
+									disabled={togglingId === widget.id}
 									onchange={(event) => toggleWidget(widget, event.currentTarget.checked)}
 								/>
-								<span>On Dashboard</span>
+								<span>Enabled</span>
 							</label>
 							<button
 								type="button"
 								class="px-2 py-1 rounded-md text-[0.66rem] text-content-dim bg-transparent border border-border-card cursor-pointer hover:text-content disabled:opacity-40"
 								onclick={() => testSaved(widget)}
-								disabled={testingId === widget.appId}
-							>{testingId === widget.appId ? 'Testing…' : 'Test'}</button>
+								disabled={testingId === widget.id}
+							>{testingId === widget.id ? 'Testing…' : 'Test'}</button>
 							<button
 								type="button"
 								class="px-2 py-1 rounded-md text-[0.66rem] text-content-dim bg-transparent border border-border-card cursor-pointer hover:text-content"

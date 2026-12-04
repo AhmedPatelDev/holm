@@ -7,7 +7,7 @@
 
 	let { config = {}, isEditMode = false } = $props();
 
-	const metrics = $derived($serviceWidgets.widgets[config.appId]?.metrics || []);
+	const metrics = $derived($serviceWidgets.widgets[config.widgetId]?.metrics || []);
 	const loaded = $derived($serviceWidgets.loaded);
 </script>
 
@@ -15,17 +15,17 @@
 	<div class="service-widget-head">
 		<span class="service-widget-icon">
 			<AppIcon
-				icon={config.appIcon}
-				name={config.appName || 'Service'}
+				icon={config.icon}
+				name={config.label || 'Service'}
 				size="w-5 h-5"
 				iconStyle={config.iconStyle || 'colored'}
 			/>
 		</span>
-		<span class="service-widget-name">{config.appName || 'Service'}</span>
+		<span class="service-widget-name">{config.label || 'Service'}</span>
 	</div>
 
 	{#if metrics.length}
-		<div class="service-widget-metrics" aria-label={`${config.appName || 'Service'} metrics`}>
+		<div class="service-widget-metrics" aria-label={`${config.label || 'Service'} metrics`}>
 			{#each metrics as metric (metric.key)}
 				<div class="service-widget-metric">
 					<span class="service-widget-label">{metric.label}</span>

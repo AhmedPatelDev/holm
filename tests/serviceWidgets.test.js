@@ -26,6 +26,7 @@ test('every widget type has unique client-safe metadata', () => {
 	for (const type of types) {
 		assert.ok(type.name, `${type.id} has a name`);
 		assert.ok(type.description, `${type.id} has a description`);
+		assert.match(type.icon, /^di:/, `${type.id} has an icon slug`);
 		assert.ok(type.fields.some((field) => field.key === 'url' || field.key === 'slug'), `${type.id} has a target field`);
 		assert.ok(type.metrics.length, `${type.id} has metrics`);
 		assert.ok(type.defaultFields.length, `${type.id} has default fields`);

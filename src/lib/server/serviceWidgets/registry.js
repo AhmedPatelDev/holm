@@ -3,10 +3,43 @@ import { WidgetError, normalizeBaseUrl, parseExtraHeaders } from './http.js';
 
 const byId = new Map(Object.entries(definitions));
 
+// Service icons stay independent of any Portal app. AppIcon resolves these
+// through Holm's own icon proxy and falls back to a letter if a slug is absent.
+const WIDGET_ICONS = {
+	immich: 'di:immich',
+	mealie: 'di:mealie',
+	homebox: 'di:homebox',
+	radarr: 'di:radarr',
+	sonarr: 'di:sonarr',
+	prowlarr: 'di:prowlarr',
+	bazarr: 'di:bazarr',
+	tdarr: 'di:tdarr',
+	sabnzbd: 'di:sabnzbd',
+	qbittorrent: 'di:qbittorrent',
+	gluetun: 'di:gluetun',
+	pihole: 'di:pi-hole',
+	uptimekuma: 'di:uptime-kuma',
+	portainer: 'di:portainer',
+	caddy: 'di:caddy',
+	backrest: 'di:backrest',
+	jellyfin: 'di:jellyfin',
+	seerr: 'di:jellyseerr',
+	audiobookshelf: 'di:audiobookshelf',
+	bookorbit: 'di:bookorbit',
+	homeassistant: 'di:home-assistant',
+	dispatcharr: 'di:dispatcharr',
+	esphome: 'di:esphome',
+	minecraft: 'di:minecraft'
+};
+
 export const REDACTED = '••••••••';
 
 export function getServiceWidgetDefinition(id) {
 	return byId.get(String(id || '')) || null;
+}
+
+export function serviceWidgetIcon(id) {
+	return WIDGET_ICONS[String(id || '')] || 'di:docker';
 }
 
 /** Client-safe metadata: no fetch functions, no runtime state. */
@@ -15,6 +48,7 @@ export function listServiceWidgetTypes() {
 		id: definition.id,
 		name: definition.name,
 		description: definition.description,
+		icon: serviceWidgetIcon(definition.id),
 		fields: definition.fields.map((field) => ({ ...field })),
 		metrics: definition.metrics.map((metric) => ({ ...metric })),
 		defaultFields: [...(definition.defaultFields || [])]

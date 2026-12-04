@@ -207,7 +207,7 @@ Leave it blank or omit it to disable the check. An HTTP target is online on any 
 
 The top-level tabs are **Bookmarks** and **Portal**; members of the `admins` group also get **Dashboard**. Portal shows **Apps** directly for non-admins. For admins it adds borderless **Apps** / **Services** subtabs, and Services renders apps marked `service: true`.
 
-The Dashboard is a registry-driven widget grid. **Edit widgets** on the Dashboard opens an arranging mode where widgets can be dragged into a new order or resized on the 12-column desktop grid; **Done** or `Esc` finishes. Configure → Widgets turns Dashboard widgets on and off, changes their width, and keeps the telemetry **Percentages & Bars** / **Sparklines & Values** presentation and hover-only GB usage details. The first registered widget is admin-only **System Telemetry** (CPU, GPU and RAM).
+The Dashboard is a registry-driven widget grid. **Edit widgets** on the Dashboard opens an arranging mode where widgets can be dragged into a new order or resized on the 12-column desktop grid; **Done** or `Esc` finishes. Configure → Widgets turns Dashboard widgets on and off and changes their width. Configure → Integrations keeps the telemetry **Percentages & Bars** / **Sparklines & Values** presentation and hover-only GB usage details. The first registered widget is admin-only **System Telemetry** (CPU, GPU and RAM).
 
 Widget definitions live in `src/lib/dashboard/widgets/registry.js`. Adding an entry there with an `id`, `title`, `description`, `defaultSpan`, `defaultEnabled` and Svelte `component` is enough for the widget to appear in Configure and the grid. Saved order, enabled state and width live in the user's SQLite preferences; widgets added to the registry later appear automatically with their defaults without changing layout code.
 
@@ -449,7 +449,7 @@ Holm checks `wallpapers` when it loads the config, like `search.on_focus`. Any o
 
 ## Service widget credentials
 
-Admins attach service widgets with server-side credentials, encrypted at rest with AES-256-GCM. Set `HOLM_SECRET_KEY` (32 bytes, hex or base64: `openssl rand -hex 32`) in production. Without it, Holm generates `.holm-key` in the same directory as the database, so anyone with a copy of the data directory also has the key. The same key signs sessions, so changing it signs everyone out and stored widget credentials must be entered again.
+Admins add standalone service widgets with server-side credentials, encrypted at rest with AES-256-GCM. Set `HOLM_SECRET_KEY` (32 bytes, hex or base64: `openssl rand -hex 32`) in production. Without it, Holm generates `.holm-key` in the same directory as the database, so anyone with a copy of the data directory also has the key. The same key signs sessions, so changing it signs everyone out and stored widget credentials must be entered again.
 
 For the supported widgets, how to configure one and how to add a new type, see [integrations.md](integrations.md).
 

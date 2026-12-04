@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
 	deleteServiceWidgetRow,
 	getServiceWidgetRow,
@@ -13,10 +14,20 @@ import {
 	mergeWidgetSecrets,
 	normalizeVisibleFields,
 	redactWidgetConfig,
+	serviceWidgetIcon,
 	validateWidgetConfig
 } from './registry.js';
 
-const aadFor = (appId) => `service-widget:${appId}`;
+const aadFor = (id) => `service-widget:${id}`;
+
+export function normalizeServiceWidgetLabel(value, definition) {
+	const label = String(value || '').trim().slice(0, 80);
+	return label || definition?.name || 'Service widget';
+}
+
+export function newServiceWidgetId(type) {
+	return `${String(type || 'widget').replace(/[^a-z0-9-]/gi, '-')}-${randomUUID()}`;
+}
 
 function parseFields(value) {
 	try {
@@ -31,11 +42,13 @@ function decodeRow(row) {
 	if (!row) return null;
 	const definition = getServiceWidgetDefinition(row.widget_type);
 	if (!definition) return null;
-	const config = decryptBlob(aadFor(row.app_id), row.config_blob);
+	const config = decryptBlob(aadFor(row.id), row.config_blob);
 	if (!config) return null;
 	return {
-		appId: row.app_id,
+		id: row.id,
+		label: normalizeServiceWidgetLabel(row.label, definition),
 		type: row.widget_type,
+		icon: serviceWidgetIcon(row.widget_type),
 		config,
 		fields: parseFields(row.fields_json),
 		enabled: Number(row.enabled) !== 0,
@@ -53,8 +66,8 @@ export async function listServiceWidgetConfigs() {
 	return rows.map(decodeRow).filter(Boolean);
 }
 
-export async function getServiceWidgetConfig(appId) {
-	const row = await getServiceWidgetRow(appId);
+export async function getServiceWidgetConfig(id) {
+	const row = await getServiceWidgetRow(id);
 	return decodeRow(row);
 }
 
@@ -70,30 +83,45 @@ export async function listServiceWidgetsForAdmin() {
 	});
 }
 
-export async function saveServiceWidget(appId, type, config, fields, enabled) {
+export async function saveServiceWidget(id, type, label, config, fields, enabled) {
 	const definition = getServiceWidgetDefinition(type);
 	if (!definition) throw new Error('Unknown service widget type');
-	const existing = await getServiceWidgetConfig(appId);
+	const existing = await getServiceWidgetConfig(id);
 	const merged = mergeWidgetSecrets(definition, config, existing?.config);
 	const clean = validateWidgetConfig(definition, merged);
 	const visible = normalizeVisibleFields(definition, fields);
+	const nextLabel = String(label || '').trim().slice(0, 80);
 	const nextEnabled = typeof enabled === 'boolean' ? enabled : existing?.enabled !== false;
 	await upsertServiceWidgetRow(
-		appId,
+		id,
 		type,
-		encryptBlob(aadFor(appId), clean),
+		nextLabel,
+		encryptBlob(aadFor(id), clean),
 		JSON.stringify(visible),
 		nextEnabled ? 1 : 0
 	);
-	return { appId, type, fields: visible, enabled: nextEnabled };
+	return {
+		id,
+		label: normalizeServiceWidgetLabel(nextLabel, definition),
+		type,
+		icon: serviceWidgetIcon(type),
+		fields: visible,
+		enabled: nextEnabled
+	};
 }
 
-export async function setServiceWidgetEnabled(appId, enabled) {
-	return setServiceWidgetEnabledRow(appId, enabled);
+export async function createServiceWidget({ type, label, config, fields, enabled }) {
+	const definition = getServiceWidgetDefinition(type);
+	if (!definition) throw new Error('Unknown service widget type');
+	return saveServiceWidget(newServiceWidgetId(type), type, label, config, fields, enabled);
 }
 
-export async function removeServiceWidget(appId) {
-	return deleteServiceWidgetRow(appId);
+export async function setServiceWidgetEnabled(id, enabled) {
+	return setServiceWidgetEnabledRow(id, enabled);
+}
+
+export async function removeServiceWidget(id) {
+	return deleteServiceWidgetRow(id);
 }
 
 export { REDACTED };

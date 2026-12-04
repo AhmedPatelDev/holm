@@ -1098,29 +1098,6 @@
 													{/each}
 												</div>
 											</div>
-											{#if widget.id === 'system-telemetry'}
-												<div class="widget-option-line">
-													<span class="setting-hint">Display</span>
-													<div class="segmented" role="radiogroup" aria-label="Telemetry display">
-														<button
-															type="button"
-															role="radio"
-															aria-checked={telemetryMode === 'numbers'}
-															class="segmented-item"
-															class:is-active={telemetryMode === 'numbers'}
-															onclick={() => setTelemetryMode('numbers')}
-														>Percentages &amp; Bars</button>
-														<button
-															type="button"
-															role="radio"
-															aria-checked={telemetryMode === 'meters'}
-															class="segmented-item"
-															class:is-active={telemetryMode === 'meters'}
-															onclick={() => setTelemetryMode('meters')}
-														>Sparklines &amp; Values</button>
-													</div>
-												</div>
-											{/if}
 										</div>
 									{/if}
 								{/if}
@@ -1132,7 +1109,7 @@
 
 				{:else if activeTab === 'integrations'}
 				<!-- ═══ INTEGRATIONS TAB (admins) ═══ -->
-				<ServiceWidgetsPanel />
+				<ServiceWidgetsPanel {telemetryMode} onTelemetryModeChange={setTelemetryMode} />
 
 				{:else if activeTab === 'config'}
 				<!-- ═══ CONFIG TAB (admins) ═══ -->

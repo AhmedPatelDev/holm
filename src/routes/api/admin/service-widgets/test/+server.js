@@ -1,6 +1,5 @@
 import { json } from '@sveltejs/kit';
 import { isAdmin } from '$lib/server/appAccess.js';
-import { getAppsConfig } from '$lib/server/config.js';
 import { getSessionUser } from '$lib/server/session.js';
 import {
 	getServiceWidgetDefinition,
@@ -32,15 +31,13 @@ export async function POST(event) {
 		return json({ error: 'Invalid JSON' }, { status: 400 });
 	}
 
-	const appId = String(body?.appId || '');
+	const id = String(body?.id || '');
 	const type = String(body?.type || '');
-	const app = getAppsConfig().find((entry) => entry.id === appId);
-	if (!app) return json({ error: 'Unknown app' }, { status: 404 });
 	const definition = getServiceWidgetDefinition(type);
 	if (!definition) return json({ error: 'Unknown service widget type' }, { status: 400 });
 
 	try {
-		const existing = body?.config ? await getServiceWidgetConfig(appId) : null;
+		const existing = id && body?.config ? await getServiceWidgetConfig(id) : null;
 		const config = mergeWidgetSecrets(definition, body.config || {}, existing?.config);
 		const clean = validateWidgetConfig(definition, config);
 		const result = await testServiceWidget(definition, clean, event.fetch);

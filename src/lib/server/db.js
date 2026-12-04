@@ -1,7 +1,7 @@
 import initSqlJs from 'sql.js';
 import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync } from 'fs';
 import { dirname } from 'path';
-import { getConfig } from './config.js';
+import { getAppsConfig, getConfig } from './config.js';
 
 let db = null;
 let dbPath = null;
@@ -77,11 +77,12 @@ async function ensureInit() {
 			  );
 
 
-			  -- Admin-managed service widgets attached to catalog apps. Configs
-			  -- hold credentials and are encrypted in serviceWidgets/store.js.
-			  CREATE TABLE IF NOT EXISTS app_service_widgets (
-			    app_id       TEXT PRIMARY KEY,
+			  -- Admin-managed standalone service widgets. Configs hold
+			  -- credentials and are encrypted in serviceWidgets/store.js.
+			  CREATE TABLE IF NOT EXISTS service_widgets (
+			    id           TEXT PRIMARY KEY,
 			    widget_type  TEXT NOT NULL,
+			    label        TEXT NOT NULL DEFAULT '',
 			    config_blob  TEXT NOT NULL DEFAULT '',
 			    fields_json  TEXT NOT NULL DEFAULT '[]',
 			    enabled      INTEGER NOT NULL DEFAULT 1,
@@ -140,11 +141,37 @@ async function ensureInit() {
 			// service widgets. Drop its table so credentials do not linger.
 			db.run('DROP TABLE IF EXISTS user_integrations');
 
-			// Older service-widget tables did not have an enabled switch. Add it
-			// in place so existing credentials and field choices survive upgrades.
-			const widgetColumns = queryAll('PRAGMA table_info(app_service_widgets)');
-			if (!widgetColumns.some((column) => column.name === 'enabled')) {
-				db.run('ALTER TABLE app_service_widgets ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1');
+			// Service widgets used to be attached to catalog apps. Move those rows
+			// into the standalone table so credentials, fields and enabled state
+			// survive the upgrade. The old app id becomes the widget id, which
+			// also keeps its encrypted config readable.
+			const legacyWidgetTable = queryOne(
+				"SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'app_service_widgets'"
+			);
+			if (legacyWidgetTable) {
+				const legacyColumns = queryAll('PRAGMA table_info(app_service_widgets)');
+				const hasColumn = (name) => legacyColumns.some((column) => column.name === name);
+				if (!hasColumn('enabled')) {
+					db.run('ALTER TABLE app_service_widgets ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1');
+				}
+				if (!hasColumn('label')) {
+					db.run("ALTER TABLE app_service_widgets ADD COLUMN label TEXT NOT NULL DEFAULT ''");
+				}
+				db.run(
+					`INSERT OR IGNORE INTO service_widgets
+					   (id, widget_type, label, config_blob, fields_json, enabled, updated_at)
+					 SELECT app_id, widget_type, label, config_blob, fields_json, enabled, updated_at
+					 FROM app_service_widgets`
+				);
+				db.run('DROP TABLE app_service_widgets');
+			}
+
+			// Give migrated app-attached widgets the app name they used to show.
+			// New standalone ids are random, so this only fills legacy rows.
+			const appNames = new Map(getAppsConfig().map((app) => [app.id, app.name]));
+			for (const row of queryAll("SELECT id FROM service_widgets WHERE label = ''")) {
+				const label = appNames.get(row.id);
+				if (label) db.run('UPDATE service_widgets SET label = ? WHERE id = ?', [String(label).slice(0, 80), row.id]);
 			}
 
 			saveToDisk();
@@ -231,12 +258,12 @@ export async function mergeUserPrefs(username, partial) {
 
 // ─── Service widgets (raw rows; encryption handled in store.js) ────────────
 
-export async function getServiceWidgetRow(appId) {
+export async function getServiceWidgetRow(id) {
 	await ensureInit();
 	if (!db) return null;
 	return queryOne(
-		'SELECT app_id, widget_type, config_blob, fields_json, enabled, updated_at FROM app_service_widgets WHERE app_id = ?',
-		[appId]
+		'SELECT id, widget_type, label, config_blob, fields_json, enabled, updated_at FROM service_widgets WHERE id = ?',
+		[id]
 	);
 }
 
@@ -244,43 +271,44 @@ export async function listServiceWidgetRows() {
 	await ensureInit();
 	if (!db) return [];
 	return queryAll(
-		'SELECT app_id, widget_type, config_blob, fields_json, enabled, updated_at FROM app_service_widgets ORDER BY app_id COLLATE NOCASE'
+		'SELECT id, widget_type, label, config_blob, fields_json, enabled, updated_at FROM service_widgets ORDER BY label COLLATE NOCASE, id COLLATE NOCASE'
 	);
 }
 
-export async function upsertServiceWidgetRow(appId, widgetType, configBlob, fieldsJson, enabled = 1) {
+export async function upsertServiceWidgetRow(id, widgetType, label, configBlob, fieldsJson, enabled = 1) {
 	await ensureInit();
 	if (!db) return;
 	db.run(
-		`INSERT INTO app_service_widgets (app_id, widget_type, config_blob, fields_json, enabled, updated_at)
-		 VALUES (?, ?, ?, ?, ?, datetime('now'))
-		 ON CONFLICT(app_id) DO UPDATE SET
+		`INSERT INTO service_widgets (id, widget_type, label, config_blob, fields_json, enabled, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+		 ON CONFLICT(id) DO UPDATE SET
 		   widget_type = excluded.widget_type,
+		   label       = excluded.label,
 		   config_blob = excluded.config_blob,
 		   fields_json = excluded.fields_json,
 		   enabled     = excluded.enabled,
 		   updated_at  = datetime('now')`,
-		[appId, widgetType, configBlob, fieldsJson, enabled ? 1 : 0]
+		[id, widgetType, label, configBlob, fieldsJson, enabled ? 1 : 0]
 	);
 	saveToDisk();
 }
 
-export async function setServiceWidgetEnabledRow(appId, enabled) {
+export async function setServiceWidgetEnabledRow(id, enabled) {
 	await ensureInit();
 	if (!db) return false;
-	db.run('UPDATE app_service_widgets SET enabled = ?, updated_at = datetime(\'now\') WHERE app_id = ?', [
+	db.run('UPDATE service_widgets SET enabled = ?, updated_at = datetime(\'now\') WHERE id = ?', [
 		enabled ? 1 : 0,
-		appId
+		id
 	]);
 	const changed = db.getRowsModified() > 0;
 	if (changed) saveToDisk();
 	return changed;
 }
 
-export async function deleteServiceWidgetRow(appId) {
+export async function deleteServiceWidgetRow(id) {
 	await ensureInit();
 	if (!db) return false;
-	db.run('DELETE FROM app_service_widgets WHERE app_id = ?', [appId]);
+	db.run('DELETE FROM service_widgets WHERE id = ?', [id]);
 	// getRowsModified() counts the last statement only, so this is the DELETE.
 	const changed = db.getRowsModified() > 0;
 	if (changed) saveToDisk();

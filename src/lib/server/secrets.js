@@ -99,7 +99,7 @@ export function getMasterKey() {
 
 /**
  * Encrypt a JSON-serializable object. AAD binds the ciphertext to a logical
- * record (for example `service-widget:<appId>`) so blobs can't be swapped.
+ * record (for example `service-widget:<id>`) so blobs can't be swapped.
  *
  * @param {string} purpose
  * @param {object} obj

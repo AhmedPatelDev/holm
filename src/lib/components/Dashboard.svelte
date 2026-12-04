@@ -3,7 +3,7 @@
 	import { browser } from '$app/environment';
 	import { prefs } from '$lib/stores/prefs.js';
 	import { serviceWidgets } from '$lib/stores/serviceWidgets.js';
-	import { buildAppsFromConfig } from '$lib/apps.js';
+	import { buildAppsFromConfig, resolveIcon } from '$lib/apps.js';
 	import { getBrandBgStyle } from '$lib/iconHelpers.js';
 	import Header from '$lib/components/Header.svelte';
 	import SearchBar from '$lib/components/SearchBar.svelte';
@@ -182,29 +182,24 @@
 	const openInNewTab = $derived($prefs.openInNewTab ?? false);
 	const serviceDashboardWidgets = $derived.by(() => {
 		if (!adminEnabled) return [];
-		const appsById = new Map(builtApps.apps.map((app) => [app.id, app]));
-		return Object.keys($serviceWidgets.widgets || {})
-			.map((appId) => {
-				const app = appsById.get(appId);
-				if (!app) return null;
-				return {
-					id: `service-widget-${appId}`,
-					title: app.name,
-					description: 'Live service metrics',
-					defaultSpan: 4,
-					span: 4,
-					component: ServiceWidgetTile,
-					variant: 'card',
-					locked: true,
-					config: {
-						appId,
-						appName: app.name,
-						appIcon: app.icon,
-						iconStyle: app.iconStyle
-					}
-				};
-			})
-			.filter(Boolean);
+		return Object.entries($serviceWidgets.widgets || {})
+			.map(([widgetId, widget]) => ({
+				id: `service-widget-${widgetId}`,
+				title: widget.label || 'Service widget',
+				description: 'Live service metrics',
+				defaultSpan: 4,
+				span: 4,
+				component: ServiceWidgetTile,
+				variant: 'card',
+				locked: true,
+				config: {
+					widgetId,
+					label: widget.label || 'Service widget',
+					icon: resolveIcon(widget.icon),
+					iconStyle: 'colored'
+				}
+			}))
+			.sort((a, b) => a.title.localeCompare(b.title));
 	});
 	const activeDashboardWidgets = $derived([
 		...enabledDashboardWidgets($prefs.dashboardWidgets),
